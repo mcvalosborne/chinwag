@@ -41,7 +41,7 @@ To build the disk image: `brew install cmake create-dmg`, then `./dmg.sh`. Add `
 
 ## Report a problem
 
-In the app: Help → Report a Problem, or Settings → Report. It opens a [GitHub issue](https://github.com/mcvalosborne/chinwag/issues) with your versions filled in.
+In the app: Help → Report a Problem, or Settings → Report. Choose a [GitHub issue](https://github.com/mcvalosborne/chinwag/issues) (public) or an email to [hello@chinwag.uk](mailto:hello@chinwag.uk) (private). Both start with your versions filled in.
 
 ## Support it
 

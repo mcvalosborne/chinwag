@@ -769,7 +769,7 @@ struct UpdateSettings: View {
                 .padding(.horizontal, 14).padding(.bottom, 10)
         }
         Divider().opacity(0.35)
-        SettingRow(title: "Report a problem", detail: "Opens a GitHub issue with your Chinwag and macOS versions filled in.") {
+        SettingRow(title: "Report a problem", detail: "On GitHub (public) or by email to hello@chinwag.uk (private), with your versions filled in.") {
             Button("Report…") { ProblemReport.open() }
         }
     }

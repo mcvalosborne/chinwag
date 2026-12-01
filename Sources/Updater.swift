@@ -270,33 +270,43 @@ final class Updater: NSObject, ObservableObject, URLSessionDownloadDelegate {
     }
 }
 
-/// "Report a problem": opens a new GitHub issue with the versions filled in. Nothing is sent by
-/// Chinwag itself; the person reads and submits the issue in their browser.
+/// "Report a problem": a public GitHub issue or a private email to hello@chinwag.uk, both with the
+/// versions filled in. Nothing is sent by Chinwag itself; the person reads and sends it themselves.
 enum ProblemReport {
+    static let email = "hello@chinwag.uk"
+
     static func open() {
         NSApp.activate(ignoringOtherApps: true)
         let a = NSAlert()
         a.messageText = "Report a problem"
         a.informativeText = """
-        This opens a new issue on GitHub with your Chinwag and macOS versions filled in. You'll need a GitHub account.
+        Both options start a report with your Chinwag and macOS versions filled in. Nothing is sent until you send it.
 
-        Issues are public, so leave out anything private. The debug log can help, but it holds snippets of what you dictated: read it before attaching it.
+        GitHub: public, so others with the same problem can find it. Needs a GitHub account.
+        Email: private, to \(email).
+
+        The debug log can help, but it holds snippets of what you dictated. Read it before attaching it.
         """
         a.addButton(withTitle: "Open GitHub")
+        a.addButton(withTitle: "Send an Email")
         a.addButton(withTitle: "Show Debug Log")
         a.addButton(withTitle: "Cancel")
         switch a.runModal() {
         case .alertFirstButtonReturn: NSWorkspace.shared.open(issueURL())
-        case .alertSecondButtonReturn:
+        case .alertSecondButtonReturn: NSWorkspace.shared.open(emailURL())
+        case .alertThirdButtonReturn:
             let log = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Application Support/Chinwag/debug.log")
             if FileManager.default.fileExists(atPath: log.path) { NSWorkspace.shared.activateFileViewerSelecting([log]) }
-            NSWorkspace.shared.open(issueURL())
         default: break
         }
     }
 
-    static func issueURL() -> URL {
+    private static var versions: String {
         let os = ProcessInfo.processInfo.operatingSystemVersion
+        return "Chinwag \(Updater.currentVersion) · macOS \(os.majorVersion).\(os.minorVersion).\(os.patchVersion) · \(chip())"
+    }
+
+    static func issueURL() -> URL {
         let body = """
         **What happened?**
 
@@ -308,11 +318,32 @@ enum ProblemReport {
         1.
 
         ---
-        Chinwag \(Updater.currentVersion) · macOS \(os.majorVersion).\(os.minorVersion).\(os.patchVersion) · \(chip())
+        \(versions)
         """
         var c = URLComponents(string: "https://github.com/\(Updater.repo)/issues/new")!
         c.queryItems = [URLQueryItem(name: "body", value: body)]
         return c.url ?? URL(string: "https://github.com/\(Updater.repo)/issues")!
+    }
+
+    static func emailURL() -> URL {
+        let body = """
+        What happened?
+
+
+        What did you expect to happen?
+
+
+        Steps to make it happen again:
+        1.
+
+        --
+        \(versions)
+        """
+        var c = URLComponents()
+        c.scheme = "mailto"
+        c.path = email
+        c.queryItems = [URLQueryItem(name: "subject", value: "Chinwag problem"), URLQueryItem(name: "body", value: body)]
+        return c.url ?? URL(string: "mailto:\(email)")!
     }
 
     private static func chip() -> String {
