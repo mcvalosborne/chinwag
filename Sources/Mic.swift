@@ -1,0 +1,240 @@
+import AVFoundation
+import AppKit
+import CoreAudio
+
+struct MicDevice: Hashable { let id: AudioDeviceID; let uid: String; let name: String }
+
+/// Microphone capture via AVAudioEngine, converted to 16 kHz mono Int16 for whisper.
+/// USB/Bluetooth mics can take ~1s to wake, so the engine can be kept running between dictations
+/// ("warm"). While warm, only the last 0.3s of audio is kept in memory (a pre-roll, so the first
+/// word isn't clipped); nothing is saved or sent anywhere until you press the hotkey.
+final class Mic {
+    static let shared = Mic()
+    private let engine = AVAudioEngine()
+    private var converter: AVAudioConverter?
+    private let outFormat = AVAudioFormat(commonFormat: .pcmFormatInt16, sampleRate: 16000, channels: 1, interleaved: true)!
+    private let q = DispatchQueue(label: "chinwag.mic")
+    private var samples: [Int16] = []
+    private var preroll: [Int16] = []
+    private var capturing = false
+    private var idleTimer: Timer?
+    private let prerollMax = 4800   // 0.3s at 16 kHz
+    var onLevel: ((CGFloat) -> Void)?
+    /// While a call is being recorded, every chunk of mic audio also goes here.
+    /// Set on the main thread, called on the audio thread: guarded by a lock.
+    var meetingSink: (([Int16]) -> Void)? {
+        get { sinkLock.lock(); defer { sinkLock.unlock() }; return _sink }
+        set { sinkLock.lock(); _sink = newValue; sinkLock.unlock() }
+    }
+    private var _sink: (([Int16]) -> Void)?
+    private let sinkLock = NSLock()
+    private var meetingActive = false
+
+    private init() {
+        NotificationCenter.default.addObserver(forName: .AVAudioEngineConfigurationChange, object: engine, queue: nil) { [weak self] _ in
+            // Input device changed (e.g. headphones plugged in): rebuild on the new device.
+            guard let self = self else { return }
+            self.q.async {
+                self.engine.inputNode.removeTap(onBus: 0)
+                self.engine.stop()
+                self.converter = nil
+                if Settings.shared.micMode == "always" || self.capturing || self.meetingActive { try? self.ensureRunning() }
+            }
+        }
+    }
+
+    /// Keeps the mic running for the length of a call recording.
+    func setMeeting(_ on: Bool) {
+        q.async {
+            self.meetingActive = on
+            if on { do { try self.ensureRunning() } catch { NSLog("Chinwag: mic start failed: \(error)") } }
+        }
+        if !on { scheduleIdle() }
+    }
+
+    /// Call on launch and whenever the setting changes.
+    func applyMode() {
+        q.async {
+            if Settings.shared.micMode == "always" { try? self.ensureRunning() }
+            else if !self.capturing && !self.meetingActive && Settings.shared.micMode == "off" { self.engine.stop() }
+        }
+    }
+
+    /// Call when the chosen microphone changes: rebuild the engine on the new device.
+    func deviceChanged() {
+        q.async {
+            self.engine.inputNode.removeTap(onBus: 0)
+            self.engine.stop()
+            self.converter = nil
+            self.preroll = []
+            if Settings.shared.micMode == "always" || self.capturing || self.meetingActive { try? self.ensureRunning() }
+        }
+    }
+
+    /// Points the engine at the mic picked in Settings, or the system default if none is picked
+    /// or the picked one is unplugged.
+    private func selectDevice() {
+        let uid = Settings.shared.micDevice
+        let picked: AudioDeviceID? = uid.isEmpty ? nil : Mic.inputDevices().first { $0.uid == uid }?.id
+        guard let want = picked ?? Mic.defaultInput(), let au = engine.inputNode.audioUnit else { return }
+        var cur: AudioDeviceID = 0
+        var sz = UInt32(MemoryLayout<AudioDeviceID>.size)
+        AudioUnitGetProperty(au, kAudioOutputUnitProperty_CurrentDevice, kAudioUnitScope_Global, 0, &cur, &sz)
+        guard cur != want else { return }
+        var d = want
+        let err = AudioUnitSetProperty(au, kAudioOutputUnitProperty_CurrentDevice, kAudioUnitScope_Global, 0, &d, sz)
+        NSLog("Chinwag: mic device set to \(want) (status \(err))")
+    }
+
+    /// Every connected device that has an input channel.
+    static func inputDevices() -> [MicDevice] {
+        let sys = AudioObjectID(kAudioObjectSystemObject)
+        var addr = AudioObjectPropertyAddress(mSelector: kAudioHardwarePropertyDevices, mScope: kAudioObjectPropertyScopeGlobal, mElement: kAudioObjectPropertyElementMain)
+        var size: UInt32 = 0
+        guard AudioObjectGetPropertyDataSize(sys, &addr, 0, nil, &size) == noErr, size > 0 else { return [] }
+        var ids = [AudioDeviceID](repeating: 0, count: Int(size) / MemoryLayout<AudioDeviceID>.size)
+        guard AudioObjectGetPropertyData(sys, &addr, 0, nil, &size, &ids) == noErr else { return [] }
+        var out: [MicDevice] = []
+        for id in ids {
+            var a = AudioObjectPropertyAddress(mSelector: kAudioDevicePropertyStreamConfiguration, mScope: kAudioDevicePropertyScopeInput, mElement: kAudioObjectPropertyElementMain)
+            var s: UInt32 = 0
+            guard AudioObjectGetPropertyDataSize(id, &a, 0, nil, &s) == noErr, s > 0 else { continue }
+            let buf = UnsafeMutableRawPointer.allocate(byteCount: Int(s), alignment: MemoryLayout<AudioBufferList>.alignment)
+            defer { buf.deallocate() }
+            guard AudioObjectGetPropertyData(id, &a, 0, nil, &s, buf) == noErr else { continue }
+            let list = UnsafeMutableAudioBufferListPointer(buf.assumingMemoryBound(to: AudioBufferList.self))
+            var channels = 0
+            for b in list { channels += Int(b.mNumberChannels) }
+            guard channels > 0, let uid = cfString(id, kAudioDevicePropertyDeviceUID), let name = cfString(id, kAudioObjectPropertyName),
+                  !name.hasPrefix("CADefaultDeviceAggregate") else { continue }
+            out.append(MicDevice(id: id, uid: uid, name: name))
+        }
+        return out
+    }
+
+    static func cfString(_ id: AudioDeviceID, _ sel: AudioObjectPropertySelector) -> String? {
+        var a = AudioObjectPropertyAddress(mSelector: sel, mScope: kAudioObjectPropertyScopeGlobal, mElement: kAudioObjectPropertyElementMain)
+        var v: Unmanaged<CFString>?
+        var s = UInt32(MemoryLayout<Unmanaged<CFString>?>.size)
+        guard AudioObjectGetPropertyData(id, &a, 0, nil, &s, &v) == noErr, let r = v else { return nil }
+        return r.takeRetainedValue() as String
+    }
+
+    private static func defaultInput() -> AudioDeviceID? {
+        var a = AudioObjectPropertyAddress(mSelector: kAudioHardwarePropertyDefaultInputDevice, mScope: kAudioObjectPropertyScopeGlobal, mElement: kAudioObjectPropertyElementMain)
+        var id: AudioDeviceID = 0
+        var s = UInt32(MemoryLayout<AudioDeviceID>.size)
+        guard AudioObjectGetPropertyData(AudioObjectID(kAudioObjectSystemObject), &a, 0, nil, &s, &id) == noErr, id != 0 else { return nil }
+        return id
+    }
+
+    private func ensureRunning() throws {
+        if engine.isRunning { return }
+        selectDevice()
+        let input = engine.inputNode
+        let inFormat = input.outputFormat(forBus: 0)
+        guard inFormat.sampleRate > 0 else { throw NSError(domain: "Chinwag", code: 1, userInfo: [NSLocalizedDescriptionKey: "No microphone"]) }
+        converter = AVAudioConverter(from: inFormat, to: outFormat)
+        input.removeTap(onBus: 0)
+        input.installTap(onBus: 0, bufferSize: 1024, format: inFormat) { [weak self] buf, _ in self?.process(buf) }
+        engine.prepare()
+        try engine.start()
+    }
+
+    private func process(_ buf: AVAudioPCMBuffer) {
+        guard let conv = converter else { return }
+        let cap = AVAudioFrameCount(Double(buf.frameLength) * 16000 / buf.format.sampleRate + 64)
+        guard let out = AVAudioPCMBuffer(pcmFormat: outFormat, frameCapacity: cap) else { return }
+        var fed = false
+        var err: NSError?
+        conv.convert(to: out, error: &err) { _, status in
+            if fed { status.pointee = .noDataNow; return nil }
+            fed = true
+            status.pointee = .haveData
+            return buf
+        }
+        let n = Int(out.frameLength)
+        guard n > 0, let p = out.int16ChannelData?[0] else { return }
+        let chunk = Array(UnsafeBufferPointer(start: p, count: n))
+        meetingSink?(chunk)
+        q.async {
+            if self.capturing && !self.testFeed {
+                self.samples.append(contentsOf: chunk)
+                var sum: Float = 0
+                for s in chunk { let f = Float(s) / 32768; sum += f * f }
+                let db = 20 * log10(max(sqrt(sum / Float(n)), 1e-6))
+                let level = CGFloat(max(0, min(1, (db + 50) / 50)))
+                DispatchQueue.main.async { self.onLevel?(level) }
+            } else {
+                self.preroll.append(contentsOf: chunk)
+                if self.preroll.count > self.prerollMax { self.preroll.removeFirst(self.preroll.count - self.prerollMax) }
+            }
+        }
+    }
+
+    /// Starts capturing. Returns immediately; if the mic was cold it wakes in the background.
+    func start() {
+        DispatchQueue.main.async { self.idleTimer?.invalidate() }
+        q.async {
+            self.samples = self.engine.isRunning ? self.preroll : []
+            self.preroll = []
+            self.capturing = true
+            do { try self.ensureRunning() } catch { NSLog("Chinwag: mic start failed: \(error)") }
+        }
+    }
+
+    /// Stops capturing and returns the audio as a 16 kHz mono WAV, plus its length in seconds.
+    func stop() -> (wav: Data, seconds: Double) {
+        let s = stopSamples()
+        return (Mic.wav(s), Double(s.count) / 16000)
+    }
+
+    /// Stops capturing and returns the raw 16 kHz samples.
+    func stopSamples() -> [Int16] {
+        let s: [Int16] = q.sync {
+            capturing = false
+            let s = samples
+            samples = []
+            return s
+        }
+        scheduleIdle()
+        return s
+    }
+
+    var testFeed = false   // test hook: ignore the real mic while dictation is fed from a file
+    /// Test hook: add audio as if the mic had heard it.
+    func injectForTest(_ s: [Int16]) { q.async { if self.capturing { self.samples.append(contentsOf: s) } } }
+
+    /// A copy of what's been recorded so far, from sample `from` on. Used to send long dictation
+    /// in pieces while the user is still talking.
+    func recorded(from: Int) -> [Int16] {
+        q.sync { from < samples.count ? Array(samples[from...]) : [] }
+    }
+
+    private func scheduleIdle() {
+        DispatchQueue.main.async {
+            self.idleTimer?.invalidate()
+            switch Settings.shared.micMode {
+            case "always": return
+            case "off": self.q.async { if !self.capturing && !self.meetingActive { self.engine.stop() } }
+            default:   // "warm": keep ready for 5 minutes after the last dictation
+                self.idleTimer = Timer.scheduledTimer(withTimeInterval: 300, repeats: false) { _ in
+                    self.q.async { if !self.capturing && !self.meetingActive { self.engine.stop(); self.preroll = [] } }
+                }
+            }
+        }
+    }
+
+    static func wav(_ s: [Int16]) -> Data {
+        var d = Data()
+        func str(_ v: String) { d.append(v.data(using: .ascii)!) }
+        func u32(_ v: UInt32) { var x = v.littleEndian; withUnsafeBytes(of: &x) { d.append(contentsOf: $0) } }
+        func u16(_ v: UInt16) { var x = v.littleEndian; withUnsafeBytes(of: &x) { d.append(contentsOf: $0) } }
+        let bytes = UInt32(s.count * 2)
+        str("RIFF"); u32(36 + bytes); str("WAVE")
+        str("fmt "); u32(16); u16(1); u16(1); u32(16000); u32(32000); u16(2); u16(16)
+        str("data"); u32(bytes)
+        if !s.isEmpty { s.withUnsafeBufferPointer { p in d.append(UnsafeBufferPointer(start: UnsafeRawPointer(p.baseAddress!).assumingMemoryBound(to: UInt8.self), count: s.count * 2)) } }
+        return d
+    }
+}

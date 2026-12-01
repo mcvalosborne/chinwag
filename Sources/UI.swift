@@ -1,0 +1,725 @@
+import AppKit
+import SwiftUI
+
+// MARK: Brand
+/// Colours from the landing pages: bottle green, cream and ink, with ink-blue for you and
+/// terracotta for the other side.
+enum Brand {
+    private static func hex(_ v: Int) -> NSColor {
+        NSColor(srgbRed: CGFloat(v >> 16 & 255) / 255, green: CGFloat(v >> 8 & 255) / 255, blue: CGFloat(v & 255) / 255, alpha: 1)
+    }
+    private static func adaptive(_ light: NSColor, _ dark: NSColor) -> Color {
+        Color(nsColor: NSColor(name: nil) { a in a.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua ? dark : light })
+    }
+    /// For fills behind cream text: the same green in light and dark mode.
+    static let green = Color(nsColor: hex(0x2E6B5C))
+    /// For green text and icons: lighter in dark mode so it can be read.
+    static let accent = adaptive(hex(0x2E6B5C), hex(0x6FB09C))
+    static let cream = Color(nsColor: hex(0xF4F1EA))
+    static let ink = Color(nsColor: hex(0x1E1E1E))
+    static let recording = Color(nsColor: hex(0xE5372B))
+    static let you = adaptive(hex(0x2F5DA8), hex(0x8FB0F0))
+    static let them = adaptive(hex(0xB2401E), hex(0xF0A27A))
+    /// The floating panels are always dark, whatever the system setting.
+    static let youOnDark = Color(nsColor: hex(0x8FB0F0))
+    static let themOnDark = Color(nsColor: hex(0xF0A27A))
+    static let sidebar = adaptive(hex(0xEFEBE2), hex(0x1B1A18))
+    static let canvas = adaptive(hex(0xFAF8F3), hex(0x232220))
+    static let card = adaptive(.white, NSColor(white: 1, alpha: 0.055))
+    static let cardEdge = adaptive(hex(0xE8E2D6), NSColor(white: 1, alpha: 0.07))
+    static let mono = Font.system(size: 11, design: .monospaced)
+    static func serif(_ size: CGFloat) -> Font { .system(size: size, weight: .semibold, design: .serif) }
+}
+
+extension View {
+    /// A card on the window background: white with a thin warm edge (dark grey in dark mode).
+    func card(_ radius: CGFloat) -> some View {
+        background(RoundedRectangle(cornerRadius: radius, style: .continuous).fill(Brand.card))
+            .overlay(RoundedRectangle(cornerRadius: radius, style: .continuous).strokeBorder(Brand.cardEdge))
+    }
+}
+
+/// The Chinwag mark: a face in profile from the nose down, with sound coming from the mouth.
+/// Drawn on a 100×100 grid as centre lines; stroke it to use it.
+struct ChinwagMark: Shape {
+    func path(in r: CGRect) -> Path {
+        let k = min(r.width, r.height) / 100
+        let ox = r.midX - 50 * k, oy = r.midY - 50 * k
+        func p(_ x: CGFloat, _ y: CGFloat) -> CGPoint { CGPoint(x: ox + x * k, y: oy + y * k) }
+        var path = Path()
+        // Nose, lips and chin, facing right.
+        path.move(to: p(30, 6))
+        path.addCurve(to: p(48, 33), control1: p(34, 16), control2: p(42, 25))
+        path.addCurve(to: p(39, 39), control1: p(49, 36), control2: p(44, 38))
+        path.addCurve(to: p(45, 47), control1: p(41, 42), control2: p(45, 44))
+        path.addCurve(to: p(39, 52), control1: p(43, 49), control2: p(40, 50))
+        path.addCurve(to: p(44, 58), control1: p(41, 54), control2: p(44, 55))
+        path.addCurve(to: p(38, 64), control1: p(42, 61), control2: p(38, 62))
+        path.addCurve(to: p(45, 75), control1: p(40, 67), control2: p(46, 69))
+        path.addCurve(to: p(22, 89), control1: p(44, 83), control2: p(36, 88))
+        // Three sound waves from the mouth: (start x, top y, bottom y, radius).
+        for (x, top, bottom, radius) in [(56.0, 45.0, 59.0, 9.0), (65, 38, 66, 18), (74, 31, 73, 27)] as [(CGFloat, CGFloat, CGFloat, CGFloat)] {
+            let half = (bottom - top) / 2
+            let cx = x - (radius * radius - half * half).squareRoot()
+            let a = atan2(half, x - cx)
+            path.move(to: p(x, top))
+            path.addArc(center: p(cx, top + half), radius: radius * k, startAngle: .radians(-a), endAngle: .radians(a), clockwise: false)
+        }
+        return path
+    }
+}
+
+struct AppIconView: View {
+    var size: CGFloat
+    var body: some View {
+        ZStack {
+            RoundedRectangle(cornerRadius: size * 0.225, style: .continuous).fill(Brand.green)
+            ChinwagMark()
+                .stroke(Brand.cream, style: StrokeStyle(lineWidth: size * 0.78 * 0.065, lineCap: .round, lineJoin: .round))
+                .frame(width: size * 0.78, height: size * 0.78)
+        }
+        .frame(width: size, height: size)
+    }
+}
+
+/// The mark as a menu bar image: black on clear, so macOS tints it for light and dark menu bars.
+func chinwagMenuBarImage() -> NSImage {
+    let img = NSImage(size: NSSize(width: 18, height: 18), flipped: true) { r in
+        guard let ctx = NSGraphicsContext.current?.cgContext else { return false }
+        ctx.addPath(ChinwagMark().path(in: r.insetBy(dx: 0.5, dy: 0.5)).cgPath)
+        ctx.setLineWidth(1.6); ctx.setLineCap(.round); ctx.setLineJoin(.round)
+        ctx.setStrokeColor(NSColor.black.cgColor)
+        ctx.strokePath()
+        return true
+    }
+    img.isTemplate = true
+    img.accessibilityDescription = "Chinwag"
+    return img
+}
+
+/// Screenshots are drawn in a window that is never active, where macOS paints switches grey as if
+/// they were off. For screenshots only, draw them in the app's colour instead.
+struct SnapshotSwitch: ToggleStyle {
+    func makeBody(configuration c: Configuration) -> some View {
+        Capsule().fill(c.isOn ? Brand.green : Color.primary.opacity(0.15))
+            .frame(width: 38, height: 22)
+            .overlay(Circle().fill(Color.white).shadow(color: .black.opacity(0.2), radius: 1, y: 0.5)
+                .padding(2).offset(x: c.isOn ? 8 : -8))
+    }
+}
+
+extension View {
+    @ViewBuilder func appSwitch() -> some View {
+        if Settings.snapshotMode { toggleStyle(SnapshotSwitch()) } else { toggleStyle(.switch) }
+    }
+}
+
+struct Keycap: View {
+    enum Style { case light, dark }
+    var label: String
+    var style: Style = .light
+    var body: some View {
+        Text(label)
+            .font(.system(size: 14, weight: .semibold))
+            .padding(.horizontal, 12).padding(.vertical, 6)
+            .foregroundStyle(style == .light ? Brand.ink : Color.primary)
+            .background(
+                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    .fill(style == .light ? Brand.cream : Color.primary.opacity(0.08))
+                    .shadow(color: .black.opacity(0.25), radius: 0, x: 0, y: 2)
+            )
+            .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(Color.primary.opacity(style == .light ? 0 : 0.12)))
+    }
+}
+
+// MARK: Window state
+enum Tab: String, CaseIterable, Identifiable {
+    case home = "Home", history = "History", meetings = "Calls", vocabulary = "Vocabulary", settings = "Settings"
+    var id: String { rawValue }
+    var icon: String {
+        switch self {
+        case .home: return "waveform"
+        case .history: return "clock.arrow.circlepath"
+        case .meetings: return "person.2.wave.2"
+        case .vocabulary: return "character.book.closed"
+        case .settings: return "gearshape"
+        }
+    }
+}
+
+final class UIState: ObservableObject {
+    static let shared = UIState()
+    @Published var tab: Tab = .home
+    @Published var search = ""
+    @Published var engineReady = false
+    @Published var modelProgress: Double?   // first-run download of the speech model, 0–1
+    @Published var modelFailed = false
+    @Published var axTrusted = true
+    @Published var copiedID: UUID?
+    @Published var meetingID: UUID?     // meeting open in the Calls tab; nil shows the list
+}
+
+func copyToClipboard(_ s: String) {
+    NSPasteboard.general.clearContents()
+    NSPasteboard.general.setString(s, forType: .string)
+}
+
+// MARK: Main window
+struct MainView: View {
+    @ObservedObject var ui = UIState.shared
+    var body: some View {
+        HStack(spacing: 0) {
+            Sidebar()
+            Divider().opacity(0.5)
+            Group {
+                switch ui.tab {
+                case .home: HomeView()
+                case .history: HistoryView()
+                case .meetings: MeetingsView()
+                case .vocabulary: VocabularyView()
+                case .settings: SettingsPane()
+                }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+            .background(Brand.canvas)
+        }
+        .frame(width: 880, height: 600)
+        .tint(Brand.accent)
+    }
+}
+
+struct Sidebar: View {
+    @ObservedObject var ui = UIState.shared
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            HStack(spacing: 10) {
+                ChinwagMark()
+                    .stroke(Brand.accent, style: StrokeStyle(lineWidth: 2.2, lineCap: .round, lineJoin: .round))
+                    .frame(width: 30, height: 30)
+                VStack(alignment: .leading, spacing: 1) {
+                    Text("Chinwag").font(Brand.serif(19))
+                    Text("Dictation and call notes").font(.caption).foregroundStyle(.secondary)
+                }
+            }
+            .padding(.top, 44).padding(.bottom, 22).padding(.horizontal, 6)
+
+            ForEach(Tab.allCases) { t in SidebarRow(tab: t) }
+            Spacer()
+            EngineStatus().padding(.horizontal, 6).padding(.bottom, 16)
+        }
+        .padding(.horizontal, 12)
+        .frame(width: 210)
+        .frame(maxHeight: .infinity)
+        .background(Brand.sidebar)
+    }
+}
+
+struct SidebarRow: View {
+    @ObservedObject var ui = UIState.shared
+    let tab: Tab
+    var body: some View {
+        let selected = ui.tab == tab
+        Button(action: { ui.tab = tab }) {
+            HStack(spacing: 10) {
+                Image(systemName: tab.icon)
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(selected ? AnyShapeStyle(Brand.cream) : AnyShapeStyle(Brand.accent))
+                    .frame(width: 18)
+                Text(tab.rawValue).font(.system(size: 13, weight: selected ? .semibold : .regular))
+                    .foregroundStyle(selected ? AnyShapeStyle(Brand.cream) : AnyShapeStyle(Color.primary))
+                Spacer()
+                if tab == .history {
+                    Text("\(History.shared.items.count)").font(Brand.mono)
+                        .foregroundStyle(selected ? AnyShapeStyle(Brand.cream.opacity(0.75)) : AnyShapeStyle(Color.secondary))
+                }
+            }
+            .padding(.horizontal, 10).padding(.vertical, 8)
+            .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(selected ? Brand.green : Color.clear))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+    }
+}
+
+struct EngineStatus: View {
+    @ObservedObject var ui = UIState.shared
+    var body: some View {
+        if let p = ui.modelProgress {
+            VStack(alignment: .leading, spacing: 4) {
+                Text("Downloading speech model… \(Int(p * 100))%").font(.caption.weight(.medium))
+                ProgressView(value: p).frame(width: 150)
+                Text("574 MB, once. Then everything runs on this Mac.").font(.caption2).foregroundStyle(.secondary)
+            }
+        } else if ui.modelFailed {
+            VStack(alignment: .leading, spacing: 4) {
+                Text("Couldn't download the speech model").font(.caption.weight(.medium)).foregroundStyle(.orange)
+                Button("Try again") { delegate.startServer() }.controlSize(.small)
+            }
+        } else {
+            HStack(spacing: 8) {
+                Circle().fill(ui.engineReady ? Brand.accent : Color.orange).frame(width: 7, height: 7)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(ui.engineReady ? "Whisper turbo · on this Mac" : "Engine starting…").font(.caption.weight(.medium))
+                    Text("Uploaded, ever: \(Net.uploadedText)").font(Brand.mono).foregroundStyle(.secondary)
+                        .help("Bytes Chinwag has sent to anything outside this Mac. The speech model download only receives.")
+                }
+            }
+        }
+    }
+}
+
+// MARK: Home
+struct HomeView: View {
+    @ObservedObject var s = Settings.shared
+    @ObservedObject var h = History.shared
+    @ObservedObject var ui = UIState.shared
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 22) {
+                PageHeader(title: "Dictate anywhere", subtitle: "Talk into any text box. It never leaves this Mac.")
+                if !ui.axTrusted { PermissionBanner() }
+                hero
+                HStack(spacing: 12) {
+                    StatCard(value: "\(h.wordsToday)", label: "Words today", icon: "text.word.spacing")
+                    StatCard(value: "\(h.today.count)", label: "Snippets today", icon: "text.bubble")
+                    StatCard(value: "\(h.minutesSaved) min", label: "Time saved vs typing", icon: "bolt")
+                }
+                HStack {
+                    Text("Recent").font(.headline)
+                    Spacer()
+                    if !h.items.isEmpty {
+                        Button("View all") { ui.tab = .history }.buttonStyle(.plain).foregroundStyle(Brand.accent)
+                    }
+                }
+                if h.items.isEmpty {
+                    EmptyHistory()
+                } else {
+                    VStack(spacing: 8) {
+                        ForEach(h.items.prefix(3)) { SnippetRow(item: $0) }
+                    }
+                }
+            }
+            .padding(.horizontal, 32).padding(.top, 40).padding(.bottom, 28)
+        }
+    }
+
+    var hero: some View {
+        ZStack(alignment: .leading) {
+            RoundedRectangle(cornerRadius: 18, style: .continuous).fill(Brand.green)
+            HeroWave().padding(.trailing, 28).frame(maxWidth: .infinity, alignment: .trailing)
+            VStack(alignment: .leading, spacing: 12) {
+                HStack(spacing: 10) {
+                    Text(s.recordMode == "toggle" ? "Press" : "Hold").font(Brand.serif(24))
+                    Keycap(label: s.hotkeyDisplay)
+                    Text("to talk").font(Brand.serif(24))
+                }
+                Text(s.recordMode == "toggle" ? "Press once to start, press again to stop and paste."
+                     : s.recordMode == "hold" ? "Release to paste."
+                     : "Release to paste. Tap once to go hands-free, tap again to stop.")
+                    .font(.system(size: 13)).opacity(0.9)
+                if let hf = s.handsFreeDisplay {
+                    Text("Or press \(hf) to start and stop without holding.")
+                        .font(.system(size: 13)).opacity(0.9)
+                }
+            }
+            .foregroundStyle(Brand.cream)
+            .padding(26)
+        }
+        .frame(minHeight: 128)
+        .fixedSize(horizontal: false, vertical: true)
+    }
+}
+
+struct PermissionBanner: View {
+    var body: some View {
+        HStack(spacing: 12) {
+            Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
+            VStack(alignment: .leading, spacing: 2) {
+                Text("Chinwag can't paste yet").font(.system(size: 13, weight: .semibold))
+                Text("Turn on Chinwag in Privacy & Security → Accessibility, then quit and reopen Chinwag.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+            Spacer()
+            Button("Open Settings") {
+                NSWorkspace.shared.open(URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility")!)
+            }
+            .controlSize(.small)
+        }
+        .padding(14)
+        .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(Color.orange.opacity(0.12)))
+    }
+}
+
+struct HeroWave: View {
+    var body: some View {
+        let heights: [CGFloat] = [14, 26, 40, 22, 52, 34, 62, 30, 46, 20, 36, 16, 28, 12]
+        HStack(spacing: 5) {
+            ForEach(heights.indices, id: \.self) { i in
+                Capsule().fill(Brand.cream.opacity(0.25)).frame(width: 5, height: heights[i])
+            }
+        }
+    }
+}
+
+struct PageHeader: View {
+    var title: String
+    var subtitle: String
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(title).font(Brand.serif(28))
+            Text(subtitle).font(.system(size: 13)).foregroundStyle(.secondary)
+        }
+    }
+}
+
+struct StatCard: View {
+    var value: String
+    var label: String
+    var icon: String
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Image(systemName: icon).font(.system(size: 12, weight: .semibold)).foregroundStyle(Brand.accent)
+            Text(value).font(Brand.serif(24).monospacedDigit())
+            Text(label).font(.caption).foregroundStyle(.secondary)
+        }
+        .padding(16)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .card(14)
+    }
+}
+
+struct EmptyHistory: View {
+    @ObservedObject var s = Settings.shared
+    var body: some View {
+        VStack(spacing: 10) {
+            Image(systemName: "waveform.badge.mic").font(.system(size: 28)).foregroundStyle(Brand.accent)
+            Text("Nothing yet").font(.headline)
+            Text("Hold \(s.hotkeyDisplay) in any app and start talking. Your snippets show up here.")
+                .font(.caption).foregroundStyle(.secondary).multilineTextAlignment(.center)
+        }
+        .frame(maxWidth: .infinity).padding(.vertical, 36)
+        .card(14)
+    }
+}
+
+struct SnippetRow: View {
+    @ObservedObject var ui = UIState.shared
+    let item: Snippet
+    var body: some View {
+        HStack(alignment: .top, spacing: 14) {
+            VStack(alignment: .leading, spacing: 3) {
+                Text(item.date, format: .dateTime.hour().minute()).font(Brand.mono).foregroundStyle(.secondary)
+                if let app = item.app {
+                    Text(app).font(.caption2.weight(.medium)).lineLimit(1)
+                        .padding(.horizontal, 6).padding(.vertical, 2)
+                        .background(Capsule().fill(Color.primary.opacity(0.07)))
+                }
+            }
+            .frame(width: 84, alignment: .leading)
+            Text(item.text).font(.system(size: 13)).textSelection(.enabled)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .fixedSize(horizontal: false, vertical: true)
+            HStack(spacing: 4) {
+                IconButton(icon: ui.copiedID == item.id ? "checkmark" : "doc.on.doc", help: "Copy") {
+                    copyToClipboard(item.text)
+                    ui.copiedID = item.id
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) { if ui.copiedID == item.id { ui.copiedID = nil } }
+                }
+                IconButton(icon: "trash", help: "Delete") { History.shared.delete(item.id) }
+            }
+        }
+        .padding(14)
+        .card(12)
+    }
+}
+
+struct IconButton: View {
+    var icon: String
+    var help: String
+    var action: () -> Void
+    var body: some View {
+        Button(action: action) {
+            Image(systemName: icon).font(.system(size: 12, weight: .medium))
+                .frame(width: 26, height: 26)
+                .background(RoundedRectangle(cornerRadius: 7).fill(Color.primary.opacity(0.06)))
+        }
+        .buttonStyle(.plain).foregroundStyle(.secondary).help(help)
+    }
+}
+
+// MARK: History
+struct HistoryView: View {
+    @ObservedObject var h = History.shared
+    @ObservedObject var ui = UIState.shared
+
+    var filtered: [Snippet] {
+        let q = ui.search.trimmingCharacters(in: .whitespaces)
+        return q.isEmpty ? h.items : h.items.filter { $0.text.localizedCaseInsensitiveContains(q) }
+    }
+
+    var groups: [(String, [Snippet])] {
+        let cal = Calendar.current
+        var out: [(String, [Snippet])] = []
+        for item in filtered {
+            let label: String
+            if cal.isDateInToday(item.date) { label = "Today" }
+            else if cal.isDateInYesterday(item.date) { label = "Yesterday" }
+            else { label = item.date.formatted(.dateTime.weekday(.wide).day().month(.wide)) }
+            if out.last?.0 == label { out[out.count - 1].1.append(item) } else { out.append((label, [item])) }
+        }
+        return out
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            HStack(alignment: .bottom) {
+                PageHeader(title: "History", subtitle: "\(h.items.count) snippets · \(h.totalWords) words")
+                Spacer()
+                if !h.items.isEmpty {
+                    Button("Clear all") { confirmClear() }.buttonStyle(.bordered).controlSize(.small)
+                }
+            }
+            HStack(spacing: 8) {
+                Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
+                TextField("Search snippets", text: $ui.search).textFieldStyle(.plain)
+            }
+            .padding(.horizontal, 12).padding(.vertical, 8)
+            .card(10)
+
+            if h.items.isEmpty {
+                EmptyHistory()
+                Spacer()
+            } else {
+                ScrollView {
+                    LazyVStack(alignment: .leading, spacing: 8) {
+                        ForEach(groups, id: \.0) { g in
+                            Text(g.0.uppercased()).font(.caption2.weight(.semibold)).tracking(0.6)
+                                .foregroundStyle(.secondary).padding(.top, 10)
+                            ForEach(g.1) { SnippetRow(item: $0) }
+                        }
+                    }
+                }
+            }
+        }
+        .padding(.horizontal, 32).padding(.top, 40).padding(.bottom, 20)
+    }
+
+    func confirmClear() {
+        let a = NSAlert()
+        a.messageText = "Delete all \(History.shared.items.count) snippets?"
+        a.informativeText = "This can't be undone."
+        a.addButton(withTitle: "Delete all")
+        a.addButton(withTitle: "Cancel")
+        if a.runModal() == .alertFirstButtonReturn { History.shared.clear() }
+    }
+}
+
+// MARK: Vocabulary
+struct VocabularyView: View {
+    @ObservedObject var s = Settings.shared
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 16) {
+                PageHeader(title: "Vocabulary",
+                           subtitle: "Names and terms you say often. Chinwag primes the speech model with them, then swaps anything that sounds like them for the right spelling.")
+                VStack(spacing: 0) {
+                    HStack {
+                        Text("WORD").frame(width: 160, alignment: .leading)
+                        Text("SOUNDS LIKE  ·  comma-separated")
+                        Spacer()
+                    }
+                    .font(.caption2.weight(.semibold)).tracking(0.5).foregroundStyle(.secondary)
+                    .padding(.horizontal, 14).padding(.vertical, 10)
+                    Divider().opacity(0.5)
+                    ForEach($s.vocab) { $e in
+                        HStack(spacing: 12) {
+                            TextField("", text: $e.word, prompt: Text("e.g. GitHub"))
+                                .textFieldStyle(.plain).font(.system(size: 13, weight: .semibold)).frame(width: 160)
+                            TextField("", text: $e.soundsLike, prompt: Text("e.g. neos, nee oh s"))
+                                .textFieldStyle(.plain).font(.system(size: 13))
+                            IconButton(icon: "minus", help: "Remove") { s.vocab.removeAll { $0.id == e.id } }
+                        }
+                        .padding(.horizontal, 14).padding(.vertical, 9)
+                        Divider().opacity(0.35)
+                    }
+                    Button { s.vocab.append(VocabEntry()) } label: {
+                        Label("Add word", systemImage: "plus").font(.system(size: 13, weight: .medium))
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                    .buttonStyle(.plain).foregroundStyle(Brand.accent)
+                    .padding(.horizontal, 14).padding(.vertical, 11)
+                }
+                .card(14)
+                Text("Tip: say a word a few times and check History to see how Chinwag hears it, then add that here.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+            .padding(.horizontal, 32).padding(.top, 40).padding(.bottom, 28)
+        }
+    }
+}
+
+// MARK: Settings
+struct SettingsPane: View {
+    @ObservedObject var s = Settings.shared
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 18) {
+                PageHeader(title: "Settings", subtitle: "Shortcut, cleanup and privacy.")
+                SettingsGroup(title: "Shortcut") {
+                    SettingRow(title: "Dictation key",
+                               detail: "Click, then press one key (like Right ⌥ or fn) or a combo.") {
+                        HotkeyRecorder()
+                    }
+                    Divider().opacity(0.35)
+                    SettingRow(title: "Hands-free key (optional)",
+                               detail: "A second key that never needs holding: press once to start, press again to stop and paste.") {
+                        HotkeyRecorder(slot: 1)
+                    }
+                    Divider().opacity(0.35)
+                    SettingRow(title: "How the dictation key works",
+                               detail: s.recordMode == "toggle" ? "Press once to start, press again to stop. No holding."
+                                     : s.recordMode == "hold" ? "Records only while the key is held down."
+                                     : "Hold to talk and release to stop, or tap quickly to go hands-free.") {
+                        Picker("", selection: $s.recordMode) {
+                            Text("Hold or tap").tag("smart")
+                            Text("Press to start / stop").tag("toggle")
+                            Text("Hold only").tag("hold")
+                        }.frame(width: 170)
+                    }
+                    if s.hotkeyMode == "modifier" && s.modKeyCode == 63 {
+                        Text("Using fn: set System Settings → Keyboard → “Press 🌐 key to” → Do Nothing.")
+                            .font(.caption).foregroundStyle(.orange).padding(.horizontal, 14).padding(.bottom, 10)
+                    }
+                }
+                SettingsGroup(title: "Cleanup") {
+                    SettingRow(title: "Remove filler words", detail: "um, uh, erm") { Toggle("", isOn: $s.removeFillers).appSwitch() }
+                    Divider().opacity(0.35)
+                    SettingRow(title: "AI polish",
+                               detail: Polish.available ? "Fixes spelling, grammar and false starts with Apple's on-device model. Free, offline." : "Needs macOS 26+ with Apple Intelligence turned on.") {
+                        Toggle("", isOn: $s.aiPolish).appSwitch().disabled(!Polish.available)
+                    }
+                    Divider().opacity(0.35)
+                    SettingRow(title: "Language", detail: "Auto-detect is slightly slower") {
+                        Picker("", selection: $s.language) {
+                            Text("English").tag("en")
+                            Text("Auto-detect").tag("auto")
+                        }.frame(width: 140)
+                    }
+                }
+                SettingsGroup(title: "General") {
+                    SettingRow(title: "Appearance", detail: nil) {
+                        Picker("", selection: $s.appearance) {
+                            Text("System").tag("system")
+                            Text("Light").tag("light")
+                            Text("Dark").tag("dark")
+                        }.pickerStyle(.segmented).frame(width: 190)
+                    }
+                    Divider().opacity(0.35)
+                    SettingRow(title: "Show in Dock", detail: "Off = menu bar only") { Toggle("", isOn: $s.showInDock).appSwitch() }
+                    Divider().opacity(0.35)
+                    SettingRow(title: "Launch at login", detail: nil) { Toggle("", isOn: $s.launchAtLogin).appSwitch() }
+                    Divider().opacity(0.35)
+                    SettingRow(title: "Show waveform while recording", detail: "Drag it anywhere on screen; it remembers the spot") { Toggle("", isOn: $s.showOverlay).appSwitch() }
+                    Divider().opacity(0.35)
+                    SettingRow(title: "Microphone", detail: "System default follows the input chosen in macOS Sound settings") {
+                        let mics = Mic.inputDevices()
+                        Picker("", selection: $s.micDevice) {
+                            Text("System default").tag("")
+                            ForEach(mics, id: \.uid) { m in Text(m.name).tag(m.uid) }
+                            if !s.micDevice.isEmpty && !mics.contains(where: { $0.uid == s.micDevice }) {
+                                Text("Saved mic (not connected)").tag(s.micDevice)
+                            }
+                        }.frame(width: 220)
+                    }
+                    Divider().opacity(0.35)
+                    SettingRow(title: "Keep microphone ready",
+                               detail: "Some mics (USB webcams, Bluetooth) take about 1s to wake. Keeping it ready makes recording start instantly. Only the last 0.3s is held in memory until you press the key.") {
+                        Picker("", selection: $s.micMode) {
+                            Text("Always").tag("always")
+                            Text("5 min after use").tag("warm")
+                            Text("Off").tag("off")
+                        }.frame(width: 150)
+                    }
+                    Divider().opacity(0.35)
+                    SettingRow(title: "Sounds", detail: "A soft tick when recording starts") { Toggle("", isOn: $s.playSounds).appSwitch() }
+                }
+                SettingsGroup(title: "Calls") {
+                    SettingRow(title: "Offer to record calls",
+                               detail: "Shows a prompt when Zoom, Meet, Teams, WhatsApp, FaceTime, Slack or Discord starts using the microphone. Nothing is recorded until you press Record.") {
+                        Toggle("", isOn: $s.offerCallRecording).appSwitch()
+                    }
+                    SettingRow(title: "Floating call strip",
+                               detail: "While a call is recorded, a small strip shows the timer, who is being heard and the latest line. Drag it anywhere.") {
+                        Toggle("", isOn: $s.showCallPill).appSwitch()
+                    }
+                    SettingRow(title: "Remove speaker echo",
+                               detail: "When you're on speakers, stops the other side showing up again as your words. Turn it off if your own words go missing while someone else is talking.") {
+                        Toggle("", isOn: $s.echoCancel).appSwitch()
+                    }
+                    SettingRow(title: "Keep call audio",
+                               detail: "Saved on this Mac, one file for you and one for the other side, about 30 MB per hour of call. Lets you transcribe a call again if something went wrong.") {
+                        Picker("", selection: $s.callAudioDays) {
+                            Text("Until transcribed").tag(0)
+                            Text("30 days").tag(30)
+                            Text("Forever").tag(-1)
+                        }.frame(width: 150)
+                    }
+                    SettingRow(title: "Tell speakers apart",
+                               detail: Speakers.available ? "After a call, labels the people on the other side Speaker 1, Speaker 2 and so on. Click a name in the transcript to rename them."
+                                                          : "Needs the speaker tools. Run install.sh again to download them (about 70 MB).") {
+                        Toggle("", isOn: $s.findSpeakers).appSwitch()
+                    }
+                    SettingRow(title: "Recognise voices",
+                               detail: "When you name someone, Chinwag learns their voice and suggests their name in later calls (shown with a ?). Voiceprints stay on this Mac. \(People.shared.all.filter { $0.voice != nil }.count) voices learned.") {
+                        HStack(spacing: 8) {
+                            Button("Forget voices") {
+                                let a = NSAlert()
+                                a.messageText = "Forget every learned voice?"
+                                a.informativeText = "Names stay in the list. Chinwag stops recognising anyone until you name them again."
+                                a.addButton(withTitle: "Forget"); a.addButton(withTitle: "Cancel")
+                                if a.runModal() == .alertFirstButtonReturn { People.shared.forgetVoices() }
+                            }.controlSize(.small)
+                            Toggle("", isOn: $s.recogniseVoices).appSwitch()
+                        }
+                    }
+                }
+                SettingsGroup(title: "History") {
+                    SettingRow(title: "Keep history", detail: "Saved only on this Mac, in ~/Library/Application Support/Chinwag") {
+                        Toggle("", isOn: $s.saveHistory).appSwitch()
+                    }
+                }
+            }
+            .padding(.horizontal, 32).padding(.top, 40).padding(.bottom, 28)
+        }
+    }
+}
+
+struct SettingsGroup<Content: View>: View {
+    var title: String
+    @ViewBuilder var content: Content
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text(title.uppercased()).font(.caption2.weight(.semibold)).tracking(0.6).foregroundStyle(.secondary)
+            VStack(alignment: .leading, spacing: 0) { content }
+                .card(14)
+        }
+    }
+}
+
+struct SettingRow<Control: View>: View {
+    var title: String
+    var detail: String?
+    @ViewBuilder var control: Control
+    var body: some View {
+        HStack(spacing: 16) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title).font(.system(size: 13, weight: .medium))
+                if let d = detail { Text(d).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true) }
+            }
+            Spacer()
+            control.labelsHidden()
+        }
+        .padding(.horizontal, 14).padding(.vertical, 11)
+    }
+}

@@ -1,0 +1,46 @@
+#!/bin/zsh
+# Build Chinwag.app and install it to ~/Applications.
+set -e
+cd "$(dirname "$0")"
+APP=build/Chinwag.app
+rm -rf build && mkdir -p $APP/Contents/MacOS $APP/Contents/Resources
+swiftc -O Sources/*.swift -o $APP/Contents/MacOS/Chinwag \
+  -target "$(uname -m)-apple-macos14" \
+  -framework AppKit -framework AVFoundation -framework Carbon -framework SwiftUI
+
+# App icon: rendered from SwiftUI once, then committed as Resources/AppIcon.icns
+if [ ! -f Resources/AppIcon.icns ]; then
+  mkdir -p Resources build/AppIcon.iconset
+  $APP/Contents/MacOS/Chinwag --make-icon build/icon-1024.png
+  for s in 16 32 128 256 512; do
+    sips -z $s $s build/icon-1024.png --out build/AppIcon.iconset/icon_${s}x${s}.png >/dev/null
+    sips -z $((s*2)) $((s*2)) build/icon-1024.png --out build/AppIcon.iconset/icon_${s}x${s}@2x.png >/dev/null
+  done
+  iconutil -c icns build/AppIcon.iconset -o Resources/AppIcon.icns
+fi
+cp Resources/AppIcon.icns $APP/Contents/Resources/
+
+cat > $APP/Contents/Info.plist <<PLIST
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+  <key>CFBundleIdentifier</key><string>com.mcval.chinwag</string>
+  <key>CFBundleName</key><string>Chinwag</string>
+  <key>CFBundleDisplayName</key><string>Chinwag</string>
+  <key>CFBundleExecutable</key><string>Chinwag</string>
+  <key>CFBundleIconFile</key><string>AppIcon</string>
+  <key>CFBundlePackageType</key><string>APPL</string>
+  <key>CFBundleShortVersionString</key><string>0.7.1</string>
+  <key>LSMinimumSystemVersion</key><string>14.0</string>
+  <key>NSAudioCaptureUsageDescription</key><string>Chinwag records the computer's audio during a call you choose to record, to transcribe the other side locally.</string>
+  <key>NSMicrophoneUsageDescription</key><string>Chinwag records your voice to transcribe it locally.</string>
+</dict></plist>
+PLIST
+# Sign with a Developer ID if this Mac has one: macOS then keeps the Microphone/Accessibility
+# permissions across rebuilds. Falls back to ad-hoc (permissions must be re-granted after each build).
+IDENTITY=$(security find-identity -v -p codesigning | grep -m1 -o '"Developer ID Application[^"]*"\|"Apple Development[^"]*"' | tr -d '"' || true)
+if [ -n "$IDENTITY" ]; then codesign --force --deep -s "$IDENTITY" $APP; else codesign --force --deep -s - $APP; fi
+[ "$1" = "--no-install" ] && { echo "Built $APP"; exit 0; }
+mkdir -p ~/Applications
+rm -rf ~/Applications/Chinwag.app && cp -R $APP ~/Applications/
+echo "Installed ~/Applications/Chinwag.app"
