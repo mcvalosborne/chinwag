@@ -14,7 +14,11 @@ Free dictation and call notes for Mac. Everything runs on your Mac: no account, 
 
 - Speech is turned into text by [whisper.cpp](https://github.com/ggml-org/whisper.cpp) running Whisper large-v3-turbo on your Mac's GPU.
 - Speakers are told apart by [sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx), also on your Mac.
-- The only network request Chinwag makes is downloading the speech model (574 MB) on first launch. The sidebar shows a running count of bytes uploaded. It stays at 0.
+- Chinwag makes three kinds of network request, and none of them send anything about you:
+  - the speech model download (574 MB), once, on first launch;
+  - an update check once a day, which asks GitHub for the latest version number (turn it off in Settings);
+  - the update itself, only when you click Update. It's installed only if its checksum matches, it's signed by the same developer, and macOS accepts it as notarised.
+- The sidebar shows a running count of bytes uploaded. It stays at 0.
 - History lives in `~/Library/Application Support/Chinwag`. Call transcripts are Markdown files in its `meetings` folder.
 
 Don't take our word for it: read the code, or turn your Wi‑Fi off after the model downloads.
@@ -34,6 +38,10 @@ This installs `whisper-cpp`, downloads the model, and builds `~/Applications/Chi
 A source build is signed ad hoc, so macOS forgets the Accessibility permission after each rebuild. Tick it again.
 
 To build the disk image: `brew install cmake create-dmg`, then `./dmg.sh`. Add `--notarize` with a Developer ID certificate and a notarytool keychain profile (`NOTARY_PROFILE`).
+
+## Report a problem
+
+In the app: Help → Report a Problem, or Settings → Report. It opens a [GitHub issue](https://github.com/mcvalosborne/chinwag/issues) with your versions filled in.
 
 ## Support it
 

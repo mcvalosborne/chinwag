@@ -205,6 +205,7 @@ struct Sidebar: View {
 
             ForEach(Tab.allCases) { t in SidebarRow(tab: t) }
             Spacer()
+            UpdateCard().padding(.bottom, 10)
             EngineStatus().padding(.horizontal, 6).padding(.bottom, 16)
         }
         .padding(.horizontal, 12)
@@ -261,7 +262,7 @@ struct EngineStatus: View {
                 VStack(alignment: .leading, spacing: 2) {
                     Text(ui.engineReady ? "Whisper turbo · on this Mac" : "Engine starting…").font(.caption.weight(.medium))
                     Text("Uploaded, ever: \(Net.uploadedText)").font(Brand.mono).foregroundStyle(.secondary)
-                        .help("Bytes Chinwag has sent to anything outside this Mac. The speech model download only receives.")
+                        .help("Bytes Chinwag has sent to anything outside this Mac. The speech model download and update checks only receive.")
                 }
             }
         }
@@ -684,6 +685,9 @@ struct SettingsPane: View {
                         }
                     }
                 }
+                SettingsGroup(title: "Updates and help") {
+                    UpdateSettings()
+                }
                 SettingsGroup(title: "History") {
                     SettingRow(title: "Keep history", detail: "Saved only on this Mac, in ~/Library/Application Support/Chinwag") {
                         Toggle("", isOn: $s.saveHistory).appSwitch()
@@ -691,6 +695,82 @@ struct SettingsPane: View {
                 }
             }
             .padding(.horizontal, 32).padding(.top, 40).padding(.bottom, 28)
+        }
+    }
+}
+
+/// Sidebar card shown while an update is on offer, downloading or failed.
+struct UpdateCard: View {
+    @ObservedObject var u = Updater.shared
+    var body: some View {
+        switch u.state {
+        case .available(let r):
+            VStack(alignment: .leading, spacing: 6) {
+                Text("Chinwag \(r.version) is out").font(.caption.weight(.semibold)).foregroundStyle(Brand.cream)
+                Button(u.canInstallInPlace ? "Update and restart" : "Get it") { u.install() }
+                    .buttonStyle(.plain).font(.caption.weight(.semibold))
+                    .padding(.horizontal, 10).padding(.vertical, 4)
+                    .background(Capsule().fill(Brand.cream)).foregroundStyle(Brand.ink)
+            }
+            .padding(10).frame(maxWidth: .infinity, alignment: .leading)
+            .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(Brand.green))
+        case .downloading(let r, let p):
+            VStack(alignment: .leading, spacing: 4) {
+                Text("Downloading \(r.version)… \(Int(p * 100))%").font(.caption.weight(.medium))
+                ProgressView(value: p)
+            }.padding(.horizontal, 6)
+        case .installing(let r):
+            HStack(spacing: 6) {
+                ProgressView().controlSize(.small)
+                Text("Checking and installing \(r.version)…").font(.caption.weight(.medium))
+            }.padding(.horizontal, 6)
+        default:
+            EmptyView()
+        }
+    }
+}
+
+/// The "Updates and help" rows in Settings.
+struct UpdateSettings: View {
+    @ObservedObject var u = Updater.shared
+    @ObservedObject var s = Settings.shared
+
+    var status: String {
+        switch u.state {
+        case .checking: return "Checking…"
+        case .upToDate: return "You have the latest version."
+        case .available(let r): return "Chinwag \(r.version) is available."
+        case .downloading(let r, let p): return "Downloading \(r.version)… \(Int(p * 100))%"
+        case .installing(let r): return "Checking and installing \(r.version)…"
+        case .failed(let why): return why
+        case .idle:
+            guard let d = u.lastCheck else { return "Not checked yet." }
+            return "Last checked \(d.formatted(.relative(presentation: .named)))."
+        }
+    }
+
+    var body: some View {
+        SettingRow(title: "Check for updates automatically",
+                   detail: "Once a day Chinwag asks GitHub for the latest version number. Nothing about you or your recordings is sent.") {
+            Toggle("", isOn: $s.checkForUpdates).appSwitch()
+        }
+        Divider().opacity(0.35)
+        SettingRow(title: "Chinwag \(Updater.currentVersion)", detail: status) {
+            if case .available = u.state {
+                Button(u.canInstallInPlace ? "Update and restart" : "Get it") { u.install() }
+            } else {
+                Button("Check now") { u.check(userInitiated: true) }
+                    .disabled(u.state == .checking || u.release != nil)
+            }
+        }
+        if case .available(let r) = u.state, !r.notes.isEmpty {
+            Text(r.notes.replacingOccurrences(of: "**", with: ""))
+                .font(.caption).foregroundStyle(.secondary).lineLimit(6)
+                .padding(.horizontal, 14).padding(.bottom, 10)
+        }
+        Divider().opacity(0.35)
+        SettingRow(title: "Report a problem", detail: "Opens a GitHub issue with your Chinwag and macOS versions filled in.") {
+            Button("Report…") { ProblemReport.open() }
         }
     }
 }

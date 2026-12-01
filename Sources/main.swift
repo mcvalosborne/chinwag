@@ -163,6 +163,7 @@ final class App: NSObject, NSApplicationDelegate {
         if !CommandLine.arguments.contains("--background") { openWindow() }
         MeetingRecorder.shared.onStateChange = { [weak self] in self?.buildMenu(); self?.setIcon(.idle); CallPill.shared.update() }
         CallDetector.shared.start()
+        Updater.shared.startAutomaticChecks()
         // Test hook: `--voice-test a.wav b.wav …` prints how alike each pair of voices is, then quits.
         // Test hook: `--speakers-test a.wav` prints who spoke when, before and after merging.
         if let i = args.firstIndex(of: "--speakers-test"), i + 1 < args.count {
@@ -263,6 +264,7 @@ final class App: NSObject, NSApplicationDelegate {
     }
 
     func buildMenu() {
+        guard statusItem != nil else { return }   // screenshot mode has no menu bar icon
         let m = NSMenu()
         m.addItem(withTitle: "Hold or tap \(s.hotkeyDisplay) to dictate", action: nil, keyEquivalent: "")
         if let hf = s.handsFreeDisplay { m.addItem(withTitle: "Press \(hf) to start / stop hands-free", action: nil, keyEquivalent: "") }
@@ -285,6 +287,10 @@ final class App: NSObject, NSApplicationDelegate {
         m.addItem(withTitle: "Reset overlay position", action: #selector(resetOverlay), keyEquivalent: "")
         m.addItem(withTitle: "Restart engine", action: #selector(restartServer), keyEquivalent: "")
         m.addItem(.separator())
+        if let r = Updater.shared.release { m.addItem(withTitle: "Update to Chinwag \(r.version)…", action: #selector(installUpdate), keyEquivalent: "") }
+        else { m.addItem(withTitle: "Check for Updates…", action: #selector(checkForUpdates), keyEquivalent: "") }
+        m.addItem(withTitle: "Report a Problem…", action: #selector(reportProblem), keyEquivalent: "")
+        m.addItem(.separator())
         m.addItem(withTitle: "Quit Chinwag", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
         statusItem.menu = m
     }
@@ -295,6 +301,7 @@ final class App: NSObject, NSApplicationDelegate {
         let appItem = NSMenuItem(); main.addItem(appItem)
         let appMenu = NSMenu()
         appMenu.addItem(withTitle: "About Chinwag", action: #selector(NSApplication.orderFrontStandardAboutPanel(_:)), keyEquivalent: "")
+        appMenu.addItem(withTitle: "Check for Updates…", action: #selector(checkForUpdates), keyEquivalent: "")
         appMenu.addItem(.separator())
         appMenu.addItem(withTitle: "Settings…", action: #selector(openSettingsTab), keyEquivalent: ",")
         appMenu.addItem(.separator())
@@ -318,9 +325,24 @@ final class App: NSObject, NSApplicationDelegate {
         win.addItem(withTitle: "Minimize", action: #selector(NSWindow.performMiniaturize(_:)), keyEquivalent: "m")
         win.addItem(withTitle: "Close", action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w")
         winItem.submenu = win
+
+        let helpItem = NSMenuItem(); main.addItem(helpItem)
+        let help = NSMenu(title: "Help")
+        help.addItem(withTitle: "Report a Problem…", action: #selector(reportProblem), keyEquivalent: "")
+        help.addItem(.separator())
+        help.addItem(withTitle: "Chinwag Website", action: #selector(openWebsite), keyEquivalent: "")
+        help.addItem(withTitle: "Source Code on GitHub", action: #selector(openSource), keyEquivalent: "")
+        helpItem.submenu = help
+        NSApp.helpMenu = help
         NSApp.mainMenu = main
         NSApp.windowsMenu = win
     }
+
+    @objc func checkForUpdates() { Updater.shared.check(userInitiated: true) }
+    @objc func installUpdate() { UIState.shared.tab = .settings; openWindow(); Updater.shared.install() }
+    @objc func reportProblem() { ProblemReport.open() }
+    @objc func openWebsite() { NSWorkspace.shared.open(URL(string: "https://chinwag.uk")!) }
+    @objc func openSource() { NSWorkspace.shared.open(URL(string: "https://github.com/\(Updater.repo)")!) }
 
     @objc func openSettingsTab() {
         UIState.shared.tab = .settings
@@ -802,7 +824,18 @@ final class App: NSObject, NSApplicationDelegate {
             let pv = NSHostingView(rootView: CallPromptView(m: prompt))
             pv.frame = NSRect(origin: .zero, size: pv.fittingSize)
             renderPNG(pv, "\(dir)/call-prompt.png")
-            NSApp.terminate(nil)
+            Updater.shared.showForSnapshot(.available(.init(version: "0.8", notes: "New in 0.8: a sample of what the release notes look like.",
+                page: Updater.releasesPage, dmg: Updater.releasesPage, sha256: nil, size: 0)))
+            let look = NSAppearance(named: CommandLine.arguments.contains("--light") ? .aqua : .darkAqua)
+            let us = NSHostingView(rootView: SettingsGroup(title: "Updates and help") { UpdateSettings() }.padding(24).frame(width: 640).background(Brand.canvas))
+            us.frame = NSRect(origin: .zero, size: us.fittingSize); us.appearance = look
+            let sb = NSHostingView(rootView: Sidebar().frame(height: 600))
+            sb.frame = NSRect(x: 0, y: 0, width: 210, height: 600); sb.appearance = look
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) {
+                self.renderPNG(us, "\(dir)/update-settings.png")
+                self.renderPNG(sb, "\(dir)/update-sidebar.png")
+                NSApp.terminate(nil)
+            }
         }
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { next() }
     }

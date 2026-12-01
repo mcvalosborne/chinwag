@@ -110,8 +110,8 @@ final class ModelDownload: NSObject, URLSessionDownloadDelegate {
 }
 
 /// Bytes Chinwag has sent to anything outside this Mac, kept across launches and shown in the sidebar.
-/// Requests to the speech engine on 127.0.0.1 don't count. The model download is the only request that
-/// leaves the Mac, and it only receives.
+/// Requests to the speech engine on 127.0.0.1 don't count. The model download and the update check
+/// and download are the only requests that leave the Mac, and they only receive.
 enum Net {
     static var uploaded: Int64 { Int64(UserDefaults.standard.integer(forKey: "bytesUploaded")) }
     static func count(_ task: URLSessionTask) {

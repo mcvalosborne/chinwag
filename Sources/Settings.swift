@@ -90,6 +90,7 @@ final class Settings: ObservableObject {
     /// Learn the voice of each person the user names, and suggest their name in later calls.
     @Published var recogniseVoices: Bool { didSet { d.set(recogniseVoices, forKey: "recogniseVoices") } }
     @Published var playSounds: Bool { didSet { d.set(playSounds, forKey: "playSounds") } }
+    @Published var checkForUpdates: Bool { didSet { d.set(checkForUpdates, forKey: "checkForUpdates") } }
     @Published var saveHistory: Bool { didSet { d.set(saveHistory, forKey: "saveHistory") } }
     @Published var launchAtLogin: Bool { didSet { d.set(launchAtLogin, forKey: "launchAtLogin"); LoginItem.set(launchAtLogin) } }
     @Published var vocab: [VocabEntry] {
@@ -101,7 +102,7 @@ final class Settings: ObservableObject {
         d.register(defaults: ["hotkeyMode": "modifier", "modKeyCode": 61,
                               "keyCode": kVK_Space, "modifiers": optionKey, "keyLabel": "Space",
                               "language": "en", "removeFillers": true, "aiPolish": true,
-                              "showOverlay": true, "micMode": "always", "showInDock": true, "offerCallRecording": true, "echoCancel": true, "showCallPill": true, "callAudioDays": 30, "findSpeakers": true, "recogniseVoices": true, "playSounds": true, "saveHistory": true, "launchAtLogin": true])
+                              "showOverlay": true, "micMode": "always", "showInDock": true, "offerCallRecording": true, "echoCancel": true, "showCallPill": true, "callAudioDays": 30, "findSpeakers": true, "recogniseVoices": true, "playSounds": true, "checkForUpdates": true, "saveHistory": true, "launchAtLogin": true])
         hotkeyMode = d.string(forKey: "hotkeyMode") ?? "modifier"
         modKeyCode = d.integer(forKey: "modKeyCode")
         keyCode = UInt32(d.integer(forKey: "keyCode"))
@@ -128,6 +129,7 @@ final class Settings: ObservableObject {
         findSpeakers = d.bool(forKey: "findSpeakers")
         recogniseVoices = d.bool(forKey: "recogniseVoices")
         playSounds = d.bool(forKey: "playSounds")
+        checkForUpdates = d.bool(forKey: "checkForUpdates")
         saveHistory = d.bool(forKey: "saveHistory")
         launchAtLogin = d.bool(forKey: "launchAtLogin")
         if let data = d.data(forKey: "vocab"), let v = try? JSONDecoder().decode([VocabEntry].self, from: data) {
