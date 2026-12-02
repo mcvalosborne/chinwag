@@ -30,7 +30,7 @@ cat > $APP/Contents/Info.plist <<PLIST
   <key>CFBundleExecutable</key><string>Chinwag</string>
   <key>CFBundleIconFile</key><string>AppIcon</string>
   <key>CFBundlePackageType</key><string>APPL</string>
-  <key>CFBundleShortVersionString</key><string>0.7.4</string>
+  <key>CFBundleShortVersionString</key><string>0.7.5</string>
   <key>LSMinimumSystemVersion</key><string>14.0</string>
   <key>NSAudioCaptureUsageDescription</key><string>Chinwag records the computer's audio during a call you choose to record, to transcribe the other side locally.</string>
   <key>NSMicrophoneUsageDescription</key><string>Chinwag records your voice to transcribe it locally.</string>

@@ -290,6 +290,7 @@ final class App: NSObject, NSApplicationDelegate {
         if let r = Updater.shared.release { m.addItem(withTitle: "Update to Chinwag \(r.version)…", action: #selector(installUpdate), keyEquivalent: "") }
         else { m.addItem(withTitle: "Check for Updates…", action: #selector(checkForUpdates), keyEquivalent: "") }
         m.addItem(withTitle: "Report a Problem…", action: #selector(reportProblem), keyEquivalent: "")
+        m.addItem(withTitle: "Chip In…", action: #selector(chipIn), keyEquivalent: "")
         m.addItem(.separator())
         m.addItem(withTitle: "Quit Chinwag", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
         statusItem.menu = m
@@ -332,6 +333,8 @@ final class App: NSObject, NSApplicationDelegate {
         help.addItem(.separator())
         help.addItem(withTitle: "Chinwag Website", action: #selector(openWebsite), keyEquivalent: "")
         help.addItem(withTitle: "Source Code on GitHub", action: #selector(openSource), keyEquivalent: "")
+        help.addItem(.separator())
+        help.addItem(withTitle: "Chip In…", action: #selector(chipIn), keyEquivalent: "")
         helpItem.submenu = help
         NSApp.helpMenu = help
         NSApp.mainMenu = main
@@ -342,6 +345,8 @@ final class App: NSObject, NSApplicationDelegate {
     @objc func installUpdate() { UIState.shared.tab = .settings; openWindow(); Updater.shared.install() }
     @objc func reportProblem() { ProblemReport.open() }
     @objc func openWebsite() { NSWorkspace.shared.open(URL(string: "https://chinwag.uk")!) }
+    /// chinwag.uk/tip redirects to the Stripe payment link, so the link can change without a release.
+    @objc func chipIn() { NSWorkspace.shared.open(URL(string: "https://chinwag.uk/tip")!) }
     @objc func openSource() { NSWorkspace.shared.open(URL(string: "https://github.com/\(Updater.repo)")!) }
 
     @objc func openSettingsTab() {

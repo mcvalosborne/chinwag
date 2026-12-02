@@ -772,6 +772,10 @@ struct UpdateSettings: View {
         SettingRow(title: "Report a problem", detail: "On GitHub (public) or by email to hello@chinwag.uk (private), with your versions filled in.") {
             Button("Report…") { ProblemReport.open() }
         }
+        Divider().opacity(0.35)
+        SettingRow(title: "Chip in", detail: "Chinwag is free. If it saves you a subscription, you can pay what you like.") {
+            Button("Chip in…") { NSWorkspace.shared.open(URL(string: "https://chinwag.uk/tip")!) }
+        }
     }
 }
 
