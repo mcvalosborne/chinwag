@@ -206,6 +206,7 @@ struct Sidebar: View {
             ForEach(Tab.allCases) { t in SidebarRow(tab: t) }
             Spacer()
             UpdateCard().padding(.bottom, 10)
+            ChipInCard()
             EngineStatus().padding(.horizontal, 6).padding(.bottom, 16)
         }
         .padding(.horizontal, 12)
@@ -700,6 +701,55 @@ struct SettingsPane: View {
 }
 
 /// Sidebar card shown while an update is on offer, downloading or failed.
+/// A small "chip in" card at the bottom of the sidebar. It only appears once Chinwag has been
+/// useful (25 dictations or 2 calls), never alongside the update card, and goes away for 60 days
+/// when closed, or a year after the button is clicked.
+struct ChipInCard: View {
+    @ObservedObject var history = History.shared
+    @ObservedObject var calls = MeetingStore.shared
+    @ObservedObject var u = Updater.shared
+    @AppStorage("chipInHideUntil") var hideUntil: Double = 0
+    static var forceShow = false   // snapshot mode
+    static let url = URL(string: "https://chinwag.uk/tip")!
+
+    var updateShowing: Bool {
+        switch u.state { case .available, .downloading, .installing: return true; default: return false }
+    }
+    var show: Bool {
+        if ChipInCard.forceShow { return true }
+        guard !updateShowing, Date().timeIntervalSince1970 > hideUntil else { return false }
+        return history.items.count >= 25 || calls.meetings.count >= 2
+    }
+    func hide(days: Double) { hideUntil = Date().addingTimeInterval(days * 86400).timeIntervalSince1970 }
+
+    var body: some View {
+        if show {
+            VStack(alignment: .leading, spacing: 6) {
+                HStack(alignment: .top) {
+                    Text("Enjoying Chinwag?").font(.caption.weight(.semibold))
+                    Spacer()
+                    Button { withAnimation(.easeOut(duration: 0.2)) { hide(days: 60) } } label: {
+                        Image(systemName: "xmark").font(.system(size: 9, weight: .bold)).foregroundStyle(.secondary)
+                            .frame(width: 16, height: 16).contentShape(Rectangle())
+                    }.buttonStyle(.plain).help("Hide for now")
+                }
+                Text("It's free. If it saves you a subscription, you can chip in what you like.")
+                    .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                Button("Chip in") { NSWorkspace.shared.open(ChipInCard.url); withAnimation { hide(days: 365) } }
+                    .buttonStyle(.plain).font(.caption.weight(.semibold))
+                    .padding(.horizontal, 10).padding(.vertical, 4)
+                    .background(Capsule().fill(Brand.green)).foregroundStyle(Brand.cream)
+                    .padding(.top, 2)
+            }
+            .padding(10).frame(maxWidth: .infinity, alignment: .leading)
+            .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(Brand.card))
+            .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).stroke(Brand.cardEdge))
+            .padding(.bottom, 10)
+            .transition(.opacity.combined(with: .move(edge: .bottom)))
+        }
+    }
+}
+
 struct UpdateCard: View {
     @ObservedObject var u = Updater.shared
     var body: some View {
@@ -774,7 +824,7 @@ struct UpdateSettings: View {
         }
         Divider().opacity(0.35)
         SettingRow(title: "Chip in", detail: "Chinwag is free. If it saves you a subscription, you can pay what you like.") {
-            Button("Chip in…") { NSWorkspace.shared.open(URL(string: "https://chinwag.uk/tip")!) }
+            Button("Chip in…") { NSWorkspace.shared.open(ChipInCard.url) }
         }
     }
 }

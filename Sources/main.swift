@@ -829,6 +829,13 @@ final class App: NSObject, NSApplicationDelegate {
             let pv = NSHostingView(rootView: CallPromptView(m: prompt))
             pv.frame = NSRect(origin: .zero, size: pv.fittingSize)
             renderPNG(pv, "\(dir)/call-prompt.png")
+            ChipInCard.forceShow = true
+            let cs = NSHostingView(rootView: Sidebar().frame(height: 600))
+            cs.frame = NSRect(x: 0, y: 0, width: 210, height: 600)
+            cs.appearance = NSAppearance(named: CommandLine.arguments.contains("--light") ? .aqua : .darkAqua)
+            cs.layoutSubtreeIfNeeded()
+            renderPNG(cs, "\(dir)/chipin-sidebar.png")
+            ChipInCard.forceShow = false
             Updater.shared.showForSnapshot(.available(.init(version: "0.8", notes: "New in 0.8: a sample of what the release notes look like.",
                 page: Updater.releasesPage, dmg: Updater.releasesPage, sha256: nil, size: 0)))
             let look = NSAppearance(named: CommandLine.arguments.contains("--light") ? .aqua : .darkAqua)
