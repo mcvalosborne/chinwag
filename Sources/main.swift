@@ -204,8 +204,11 @@ final class App: NSObject, NSApplicationDelegate {
                 self.recording = true
                 self.startRecording()
                 var pos = 0
-                Timer.scheduledTimer(withTimeInterval: 0.25, repeats: true) { t in
-                    let n = min(16000, all.count - pos)
+                // CHINWAG_DICTATE_RATE=1 feeds the clip in real time (for screen recordings).
+                let rate = Double(ProcessInfo.processInfo.environment["CHINWAG_DICTATE_RATE"] ?? "") ?? 4
+                let chunk = Int(800 * rate)
+                Timer.scheduledTimer(withTimeInterval: 0.05, repeats: true) { t in
+                    let n = min(chunk, all.count - pos)
                     if n > 0 { Mic.shared.injectForTest(Array(all[pos..<pos + n])); pos += n }
                     else { t.invalidate(); DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { self.stopAndTranscribe() } }
                 }

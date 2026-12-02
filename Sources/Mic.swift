@@ -203,7 +203,17 @@ final class Mic {
 
     var testFeed = false   // test hook: ignore the real mic while dictation is fed from a file
     /// Test hook: add audio as if the mic had heard it.
-    func injectForTest(_ s: [Int16]) { q.async { if self.capturing { self.samples.append(contentsOf: s) } } }
+    func injectForTest(_ s: [Int16]) {
+        q.async {
+            guard self.capturing, !s.isEmpty else { return }
+            self.samples.append(contentsOf: s)
+            var sum: Float = 0
+            for x in s { let f = Float(x) / 32768; sum += f * f }
+            let db = 20 * log10(max(sqrt(sum / Float(s.count)), 1e-6))
+            let level = CGFloat(max(0, min(1, (db + 50) / 50)))
+            DispatchQueue.main.async { self.onLevel?(level) }
+        }
+    }
 
     /// A copy of what's been recorded so far, from sample `from` on. Used to send long dictation
     /// in pieces while the user is still talking.
