@@ -686,6 +686,16 @@ struct SettingsPane: View {
                         }
                     }
                 }
+                SettingsGroup(title: "Connect an AI") {
+                    SettingRow(title: "Claude Code",
+                               detail: "Lets Claude read your calls and dictations when you ask, even during a call. Paste the command in Terminal. Chinwag still uploads nothing, but the AI app sends what it reads to its own servers.") {
+                        Button("Copy command") { copyToClipboard(MCPSetup.claudeCode) }.controlSize(.small)
+                    }
+                    SettingRow(title: "Claude Desktop, Codex, Cursor and others",
+                               detail: "Any app that runs local MCP servers. Add this to its MCP settings.") {
+                        Button("Copy config") { copyToClipboard(MCPSetup.json) }.controlSize(.small)
+                    }
+                }
                 SettingsGroup(title: "Updates and help") {
                     UpdateSettings()
                 }

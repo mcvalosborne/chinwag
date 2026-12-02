@@ -30,6 +30,20 @@ Don't take our word for it: read the code, or turn your Wi‑Fi off after the mo
 
 Recording calls has legal rules in most places. Tell the other people first.
 
+## Ask an AI about your calls
+
+Chinwag can act as a local [MCP](https://modelcontextprotocol.io) server, so an AI app you already use can read your transcripts when you ask, including a call that's still going. "What did Tom say about the launch date?" "Catch me up on the last five minutes."
+
+Settings → Connect an AI copies the setup. For Claude Code:
+
+```
+claude mcp add --scope user chinwag -- /Applications/Chinwag.app/Contents/MacOS/Chinwag --mcp
+```
+
+For Claude Desktop, Codex, Cursor and other apps that run local MCP servers, the command is the same: `Chinwag.app/Contents/MacOS/Chinwag` with the argument `--mcp`.
+
+It gives the AI four read-only tools: `list_calls`, `get_call`, `search` and `recent_dictations`. It reads files on your Mac and opens no network port. Chinwag itself still uploads nothing, but the AI app sends whatever it reads to its own servers, so only connect one you're happy to share transcripts with. Apps that only take remote connectors over the web (the ChatGPT and Grok websites) can't reach it.
+
 ## Build from source
 
 Needs Homebrew and the Xcode Command Line Tools (not full Xcode).

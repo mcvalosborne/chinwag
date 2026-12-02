@@ -856,6 +856,9 @@ final class App: NSObject, NSApplicationDelegate {
     }
 }
 
+// `Chinwag --mcp`: answer an AI app over stdin/stdout instead of starting the app. See MCP.swift.
+if CommandLine.arguments.contains("--mcp") { MCPServer.run() }
+
 let app = NSApplication.shared
 let delegate = App()
 app.delegate = delegate
