@@ -607,7 +607,7 @@ final class App: NSObject, NSApplicationDelegate {
                 }
                 if self.s.aiPolish && Polish.available && text.split(separator: " ").count > 2 {
                     self.overlay.show(.polishing)
-                    text = await Polish.run(text, vocab: vocabWords)
+                    text = await Polish.run(text)
                 }
                 if let out = self.dictationTestOut {
                     try? (rawText + "\n---\n" + text).write(toFile: out, atomically: true, encoding: .utf8)
