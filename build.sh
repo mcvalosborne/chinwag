@@ -22,7 +22,7 @@ cp Resources/AppIcon.icns $APP/Contents/Resources/
 
 # Icon for AI apps (sent in the MCP handshake) and the Claude Desktop extension (Chinwag.mcpb,
 # kept in Resources for Settings → Connect an AI and attached to each release).
-VERSION=0.7.8
+VERSION=0.7.9
 ICONS=build/icons.iconset && iconutil -c iconset Resources/AppIcon.icns -o $ICONS
 cp $ICONS/icon_128x128.png $APP/Contents/Resources/mcp-icon.png
 rm -rf build/mcpb && cp -R mcpb build/mcpb && cp $ICONS/icon_512x512.png build/mcpb/icon.png
@@ -41,6 +41,10 @@ cat > $APP/Contents/Info.plist <<PLIST
   <key>CFBundleIconFile</key><string>AppIcon</string>
   <key>CFBundlePackageType</key><string>APPL</string>
   <key>CFBundleShortVersionString</key><string>$VERSION</string>
+  <key>CFBundleURLTypes</key><array><dict>
+    <key>CFBundleURLName</key><string>com.mcval.chinwag</string>
+    <key>CFBundleURLSchemes</key><array><string>chinwag</string></array>
+  </dict></array>
   <key>LSMinimumSystemVersion</key><string>14.0</string>
   <key>NSAudioCaptureUsageDescription</key><string>Chinwag records the computer's audio during a call you choose to record, to transcribe the other side locally.</string>
   <key>NSMicrophoneUsageDescription</key><string>Chinwag records your voice to transcribe it locally.</string>

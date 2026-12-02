@@ -720,26 +720,47 @@ struct SettingsPane: View {
 }
 
 /// Sidebar card shown while an update is on offer, downloading or failed.
-/// A small "chip in" card at the bottom of the sidebar. It only appears once Chinwag has been
-/// useful (25 dictations or 2 calls), never alongside the update card, and goes away for 60 days
-/// when closed, or a year after the button is clicked.
+/// Whether to ask for a tip. Nothing about tips is uploaded: after paying, the thanks page on
+/// chinwag.uk links to chinwag://chipped-in, which marks this Mac as a supporter.
+final class ChipIn: ObservableObject {
+    static let shared = ChipIn()
+    static let url = URL(string: "https://chinwag.uk/tip")!
+    /// Closed with × or "Chip in"; comes back the next time the window opens.
+    @Published var dismissed = false
+    @Published var supporter = UserDefaults.standard.bool(forKey: "chippedIn") {
+        didSet { UserDefaults.standard.set(supporter, forKey: "chippedIn") }
+    }
+    /// For testing: `defaults write com.mcval.chinwag chipInAlwaysShow -bool true` shows the card even to a supporter.
+    var alwaysShow: Bool { UserDefaults.standard.bool(forKey: "chipInAlwaysShow") }
+
+    func handle(_ url: URL) {
+        guard url.scheme == "chinwag", url.host == "chipped-in" else { return }
+        supporter = true
+        let a = NSAlert(); a.messageText = "Thanks for chipping in"
+        a.informativeText = "Chinwag won't ask again on this Mac."
+        NSApp.activate(ignoringOtherApps: true); a.runModal()
+    }
+}
+
+/// A small "chip in" card at the bottom of the sidebar. It shows each time the window opens once
+/// Chinwag has been used, never alongside the update card, and never once this Mac has chipped in.
 struct ChipInCard: View {
     @ObservedObject var history = History.shared
     @ObservedObject var calls = MeetingStore.shared
     @ObservedObject var u = Updater.shared
-    @AppStorage("chipInHideUntil") var hideUntil: Double = 0
+    @ObservedObject var c = ChipIn.shared
     static var forceShow = false   // snapshot mode
-    static let url = URL(string: "https://chinwag.uk/tip")!
+    static var url: URL { ChipIn.url }
 
     var updateShowing: Bool {
         switch u.state { case .available, .downloading, .installing: return true; default: return false }
     }
     var show: Bool {
         if ChipInCard.forceShow { return true }
-        guard !updateShowing, Date().timeIntervalSince1970 > hideUntil else { return false }
-        return history.items.count >= 25 || calls.meetings.count >= 2
+        guard !updateShowing, !c.dismissed, c.alwaysShow || !c.supporter else { return false }
+        return !history.items.isEmpty || !calls.meetings.isEmpty
     }
-    func hide(days: Double) { hideUntil = Date().addingTimeInterval(days * 86400).timeIntervalSince1970 }
+    func hide() { withAnimation(.easeOut(duration: 0.2)) { c.dismissed = true } }
 
     var body: some View {
         if show {
@@ -747,14 +768,14 @@ struct ChipInCard: View {
                 HStack(alignment: .top) {
                     Text("Enjoying Chinwag?").font(.caption.weight(.semibold))
                     Spacer()
-                    Button { withAnimation(.easeOut(duration: 0.2)) { hide(days: 60) } } label: {
+                    Button { hide() } label: {
                         Image(systemName: "xmark").font(.system(size: 9, weight: .bold)).foregroundStyle(.secondary)
                             .frame(width: 16, height: 16).contentShape(Rectangle())
                     }.buttonStyle(.plain).help("Hide for now")
                 }
                 Text("It's free. If it saves you a subscription, you can chip in what you like.")
                     .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-                Button("Chip in") { NSWorkspace.shared.open(ChipInCard.url); withAnimation { hide(days: 365) } }
+                Button("Chip in") { NSWorkspace.shared.open(ChipInCard.url); hide() }
                     .buttonStyle(.plain).font(.caption.weight(.semibold))
                     .padding(.horizontal, 10).padding(.vertical, 4)
                     .background(Capsule().fill(Brand.green)).foregroundStyle(Brand.cream)
@@ -842,7 +863,7 @@ struct UpdateSettings: View {
             Button("Report…") { ProblemReport.open() }
         }
         Divider().opacity(0.35)
-        SettingRow(title: "Chip in", detail: "Chinwag is free. If it saves you a subscription, you can pay what you like.") {
+        SettingRow(title: "Chip in", detail: ChipIn.shared.supporter ? "Thanks for chipping in." : "Chinwag is free. If it saves you a subscription, you can pay what you like.") {
             Button("Chip in…") { NSWorkspace.shared.open(ChipInCard.url) }
         }
     }

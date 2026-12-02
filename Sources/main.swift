@@ -367,7 +367,12 @@ final class App: NSObject, NSApplicationDelegate {
         if let t = sender.representedObject as? String { copyToClipboard(t) }
     }
 
+    func application(_ application: NSApplication, open urls: [URL]) {
+        urls.forEach { ChipIn.shared.handle($0) }
+    }
+
     @objc func openWindow() {
+        if mainWindow?.isVisible != true { ChipIn.shared.dismissed = false }
         if mainWindow == nil {
             let w = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 880, height: 600),
                              styleMask: [.titled, .closable, .miniaturizable, .fullSizeContentView],
