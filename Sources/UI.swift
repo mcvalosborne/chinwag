@@ -240,6 +240,7 @@ struct SidebarRow: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .focusEffectDisabled()   // the green fill already shows the selected tab; no blue focus ring
     }
 }
 
