@@ -1,0 +1,27 @@
+{
+  "manifest_version": "0.3",
+  "name": "chinwag",
+  "display_name": "Chinwag",
+  "version": "VERSION",
+  "description": "Ask Claude about your Chinwag call transcripts and dictations, including a call that's still going.",
+  "long_description": "Reads the call transcripts and dictation history that [Chinwag](https://chinwag.uk) keeps on your Mac. Read-only: it changes nothing and opens no network port. Needs the Chinwag app installed.\n\nChinwag itself uploads nothing, but Claude sends what it reads to Anthropic, like anything else you share in a chat.",
+  "author": { "name": "Chinwag", "url": "https://chinwag.uk" },
+  "repository": { "type": "git", "url": "https://github.com/mcvalosborne/chinwag" },
+  "homepage": "https://chinwag.uk",
+  "support": "https://github.com/mcvalosborne/chinwag/issues",
+  "icon": "icon.png",
+  "server": {
+    "type": "binary",
+    "entry_point": "server/chinwag-mcp",
+    "mcp_config": { "command": "/bin/sh", "args": ["${__dirname}/server/chinwag-mcp"] }
+  },
+  "tools": [
+    { "name": "list_calls", "description": "List recorded calls, newest first." },
+    { "name": "get_call", "description": "The transcript of a call. Leave out the id for the latest or live call." },
+    { "name": "search", "description": "Find words across every call and dictation." },
+    { "name": "recent_dictations", "description": "Recent dictation snippets, newest first." }
+  ],
+  "keywords": ["transcripts", "meetings", "dictation", "calls"],
+  "license": "MIT",
+  "compatibility": { "claude_desktop": ">=0.10.0", "platforms": ["darwin"] }
+}

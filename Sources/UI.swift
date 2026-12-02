@@ -687,11 +687,20 @@ struct SettingsPane: View {
                     }
                 }
                 SettingsGroup(title: "Connect an AI") {
-                    SettingRow(title: "Claude Code",
-                               detail: "Lets Claude read your calls and dictations when you ask, even during a call. Paste the command in Terminal. Chinwag still uploads nothing, but the AI app sends what it reads to its own servers.") {
+                    SettingRow(title: "Claude Desktop",
+                               detail: "Lets Claude read your calls and dictations when you ask, even during a call. Chinwag still uploads nothing, but the AI app sends what it reads to its own servers.") {
+                        Button("Install") {
+                            if let url = MCPSetup.desktopExtension, !NSWorkspace.shared.open(url) {
+                                let a = NSAlert(); a.messageText = "Claude Desktop isn't installed"
+                                a.informativeText = "Get it from claude.ai/download, then click Install again."
+                                a.runModal()
+                            }
+                        }.controlSize(.small).disabled(MCPSetup.desktopExtension == nil)
+                    }
+                    SettingRow(title: "Claude Code", detail: "Paste the command in Terminal.") {
                         Button("Copy command") { copyToClipboard(MCPSetup.claudeCode) }.controlSize(.small)
                     }
-                    SettingRow(title: "Claude Desktop, Codex, Cursor and others",
+                    SettingRow(title: "Codex, Cursor and others",
                                detail: "Any app that runs local MCP servers. Add this to its MCP settings.") {
                         Button("Copy config") { copyToClipboard(MCPSetup.json) }.controlSize(.small)
                     }

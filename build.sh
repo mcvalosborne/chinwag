@@ -20,6 +20,16 @@ if [ ! -f Resources/AppIcon.icns ]; then
 fi
 cp Resources/AppIcon.icns $APP/Contents/Resources/
 
+# Icon for AI apps (sent in the MCP handshake) and the Claude Desktop extension (Chinwag.mcpb,
+# kept in Resources for Settings → Connect an AI and attached to each release).
+VERSION=0.7.8
+ICONS=build/icons.iconset && iconutil -c iconset Resources/AppIcon.icns -o $ICONS
+cp $ICONS/icon_128x128.png $APP/Contents/Resources/mcp-icon.png
+rm -rf build/mcpb && cp -R mcpb build/mcpb && cp $ICONS/icon_512x512.png build/mcpb/icon.png
+sed -i '' "s/\"VERSION\"/\"$VERSION\"/" build/mcpb/manifest.json
+(cd build/mcpb && rm -f ../Chinwag.mcpb && zip -qrX ../Chinwag.mcpb manifest.json icon.png server)
+cp build/Chinwag.mcpb $APP/Contents/Resources/
+
 cat > $APP/Contents/Info.plist <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -30,7 +40,7 @@ cat > $APP/Contents/Info.plist <<PLIST
   <key>CFBundleExecutable</key><string>Chinwag</string>
   <key>CFBundleIconFile</key><string>AppIcon</string>
   <key>CFBundlePackageType</key><string>APPL</string>
-  <key>CFBundleShortVersionString</key><string>0.7.7</string>
+  <key>CFBundleShortVersionString</key><string>$VERSION</string>
   <key>LSMinimumSystemVersion</key><string>14.0</string>
   <key>NSAudioCaptureUsageDescription</key><string>Chinwag records the computer's audio during a call you choose to record, to transcribe the other side locally.</string>
   <key>NSMicrophoneUsageDescription</key><string>Chinwag records your voice to transcribe it locally.</string>

@@ -20,7 +20,7 @@ enum MCPServer {
             case "initialize":
                 reply(id, ["protocolVersion": (params["protocolVersion"] as? String) ?? "2025-06-18",
                            "capabilities": ["tools": [:]],
-                           "serverInfo": ["name": "chinwag", "version": Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "dev"],
+                           "serverInfo": serverInfo,
                            "instructions": "Chinwag's call transcripts and dictation history, read from this Mac. Use get_call with no id for the latest or live call."])
             case "ping": reply(id, [:])
             case "tools/list": reply(id, ["tools": tools])
@@ -37,6 +37,17 @@ enum MCPServer {
             }
         }
         exit(0)
+    }
+
+    /// Name, version and the app icon (as a data: URL, so the AI app needn't fetch anything).
+    static var serverInfo: [String: Any] {
+        var info: [String: Any] = ["name": "chinwag", "title": "Chinwag",
+                                   "version": Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "dev",
+                                   "websiteUrl": "https://chinwag.uk"]
+        if let url = Bundle.main.url(forResource: "mcp-icon", withExtension: "png"), let png = try? Data(contentsOf: url) {
+            info["icons"] = [["src": "data:image/png;base64," + png.base64EncodedString(), "mimeType": "image/png", "sizes": ["128x128"]]]
+        }
+        return info
     }
 
     static let tools: [[String: Any]] = [
@@ -147,6 +158,8 @@ enum MCPServer {
 /// Copy-paste setup for Settings → Connect an AI. Uses wherever this copy of Chinwag lives.
 enum MCPSetup {
     static var path: String { Bundle.main.executablePath ?? "/Applications/Chinwag.app/Contents/MacOS/Chinwag" }
+    /// The Claude Desktop extension bundled in the app; opening it shows Claude's install dialog.
+    static var desktopExtension: URL? { Bundle.main.url(forResource: "Chinwag", withExtension: "mcpb") }
     static var claudeCode: String { "claude mcp add --scope user chinwag -- \"\(path)\" --mcp" }
     static var json: String {
         "{\n  \"mcpServers\": {\n    \"chinwag\": {\n      \"command\": \"\(path)\",\n      \"args\": [\"--mcp\"]\n    }\n  }\n}"
