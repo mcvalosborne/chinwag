@@ -4,23 +4,30 @@ import Foundation
 /// Takes the other side's voice out of your microphone when you're on speakers. Chinwag already
 /// has the exact sound going to the speakers (the system-audio tap), so it can subtract it:
 /// SpeexDSP's adaptive echo canceller learns how that sound reaches the mic, and its residual-echo
-/// suppressor removes what's left. Noise reduction and gain control are off, so your voice is
-/// passed through as captured.
+/// suppressor removes what's left. Gain control is off, and noise reduction is at its gentlest
+/// (-5 dB): SpeexDSP only applies the residual-echo suppression when noise reduction is on.
+/// Tuned on a real Mac mini speakers recording (echo 38 ms behind the reference): the canceller
+/// alone took 8 dB off, with the suppressor 17.6 dB, and the speech engine heard nothing of the
+/// other side. On a synthetic test your own voice changed by -0.4 dB, talking over them -1.4 dB.
 final class EchoCanceller {
-    static let frame = 160                       // 10 ms at 16 kHz
+    static let frame = 320                       // 20 ms at 16 kHz
     private let st: OpaquePointer
     private let pp: OpaquePointer
 
-    init(tailMs: Int = 500) {
+    init(tailMs: Int = 300) {
         st = speex_echo_state_init(Int32(Self.frame), Int32(16 * tailMs))
         var rate: Int32 = 16000
         speex_echo_ctl(st, SPEEX_ECHO_SET_SAMPLING_RATE, &rate)
         pp = speex_preprocess_state_init(Int32(Self.frame), 16000)
         speex_preprocess_ctl(pp, SPEEX_PREPROCESS_SET_ECHO_STATE, UnsafeMutableRawPointer(st))
-        var off: Int32 = 0
-        for req in [SPEEX_PREPROCESS_SET_DENOISE, SPEEX_PREPROCESS_SET_AGC, SPEEX_PREPROCESS_SET_DEREVERB] {   // VAD is off by default
-            speex_preprocess_ctl(pp, req, &off)
-        }
+        var off: Int32 = 0, on: Int32 = 1
+        speex_preprocess_ctl(pp, SPEEX_PREPROCESS_SET_AGC, &off)
+        speex_preprocess_ctl(pp, SPEEX_PREPROCESS_SET_DEREVERB, &off)
+        speex_preprocess_ctl(pp, SPEEX_PREPROCESS_SET_DENOISE, &on)
+        var noise: Int32 = -5, echo: Int32 = -60
+        speex_preprocess_ctl(pp, SPEEX_PREPROCESS_SET_NOISE_SUPPRESS, &noise)
+        speex_preprocess_ctl(pp, SPEEX_PREPROCESS_SET_ECHO_SUPPRESS, &echo)
+        speex_preprocess_ctl(pp, SPEEX_PREPROCESS_SET_ECHO_SUPPRESS_ACTIVE, &echo)
     }
 
     deinit {
@@ -28,7 +35,7 @@ final class EchoCanceller {
         speex_preprocess_state_destroy(pp)
     }
 
-    /// One 10 ms frame of microphone and of what was playing at that moment.
+    /// One 20 ms frame of microphone and of what was playing at that moment.
     func process(mic: [Int16], far: [Int16]) -> [Int16] {
         var out = [Int16](repeating: 0, count: Self.frame)
         mic.withUnsafeBufferPointer { m in far.withUnsafeBufferPointer { f in out.withUnsafeMutableBufferPointer { o in
@@ -39,9 +46,9 @@ final class EchoCanceller {
     }
 
     /// The reference is given this far ahead of the mic. Timestamps come from when each chunk
-    /// arrives, which can make the echo look up to ~100 ms early; the canceller can only model an
-    /// echo that comes after its reference.
-    static let lead = 1600                       // 100 ms
+    /// arrives, which can make the echo look early; the canceller can only model an echo that
+    /// comes after its reference. 50 ms tested best (measured echo was 38 ms behind).
+    static let lead = 800                        // 50 ms
 
     /// Whole files, already lined up in time (as the call's saved audio is). For re-transcribing.
     static func clean(mic: [Int16], far: [Int16]) -> [Int16] {
