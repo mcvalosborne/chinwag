@@ -375,14 +375,16 @@ final class App: NSObject, NSApplicationDelegate {
         if mainWindow?.isVisible != true { ChipIn.shared.dismissed = false }
         if mainWindow == nil {
             let w = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 880, height: 600),
-                             styleMask: [.titled, .closable, .miniaturizable, .fullSizeContentView],
+                             styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
                              backing: .buffered, defer: false)
+            w.contentMinSize = NSSize(width: 780, height: 540)
             w.titlebarAppearsTransparent = true
             w.titleVisibility = .hidden
             w.isMovableByWindowBackground = true
             w.contentView = NSHostingView(rootView: MainView())
             w.isReleasedWhenClosed = false
             w.center()
+            w.setFrameAutosaveName("ChinwagMain")   // remembers the size and place you leave it at
             mainWindow = w
         }
         NSApp.activate(ignoringOtherApps: true)

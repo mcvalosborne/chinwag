@@ -25,6 +25,7 @@ final class Stats: ObservableObject {
     static func key(_ d: Date) -> String { keyFormat.string(from: d) }
 
     private init() {
+        if Settings.snapshotMode { readOnly = true; return }   // sample screens must never touch the real file
         if let data = try? Data(contentsOf: url), let d = try? JSONDecoder().decode([String: DayStats].self, from: data) {
             days = d
         } else {

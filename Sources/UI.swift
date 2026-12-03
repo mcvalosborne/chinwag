@@ -184,7 +184,7 @@ struct MainView: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
             .background(Brand.canvas)
         }
-        .frame(width: 880, height: 600)
+        .frame(minWidth: 780, idealWidth: 880, maxWidth: .infinity, minHeight: 540, idealHeight: 600, maxHeight: .infinity)
         .tint(Brand.accent)
     }
 }
@@ -403,10 +403,7 @@ struct TimeSavedChart: View {
                         .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
                 }
                 Spacer()
-                Picker("", selection: $c.range) {
-                    Text("Week").tag(7); Text("Month").tag(30); Text("3 months").tag(90); Text("All").tag(0)
-                }
-                .pickerStyle(.segmented).labelsHidden().frame(width: 270)
+                RangePicker(selection: $c.range)
             }
             Chart(pts, id: \.date) { p in
                 BarMark(x: .value("Day", p.date, unit: .day), y: .value("Minutes", p.minutes))
@@ -431,6 +428,30 @@ struct TimeSavedChart: View {
         }
         .padding(16)
         .card(14)
+    }
+}
+
+/// Week / Month / 3 months / All, drawn in the app's own style (the system segmented control
+/// picked up the green tint at the wrong size).
+struct RangePicker: View {
+    @Binding var selection: Int
+    let options: [(String, Int)] = [("Week", 7), ("Month", 30), ("3 months", 90), ("All", 0)]
+    var body: some View {
+        HStack(spacing: 2) {
+            ForEach(options, id: \.1) { o in
+                let on = selection == o.1
+                Button { selection = o.1 } label: {
+                    Text(o.0).font(.caption.weight(on ? .semibold : .regular))
+                        .padding(.horizontal, 10).padding(.vertical, 4)
+                        .foregroundStyle(on ? AnyShapeStyle(Brand.cream) : AnyShapeStyle(Color.secondary))
+                        .background(Capsule().fill(on ? Brand.green : Color.clear))
+                        .contentShape(Capsule())
+                }
+                .buttonStyle(.plain).focusEffectDisabled()
+            }
+        }
+        .padding(2)
+        .background(Capsule().fill(Color.primary.opacity(0.06)))
     }
 }
 
