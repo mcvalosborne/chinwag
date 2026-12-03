@@ -100,7 +100,8 @@ enum MCPServer {
             var out = "# \(m.title)\n\(date(m.start)) · \(clock(m.duration))"
             if let app = m.app { out += " · \(app)" }
             out += m.end == nil ? " · still recording, the latest lines may be rough drafts\n" : "\n"
-            if m.speakerKeys.contains(where: m.guessed) { out += "Names ending in ? are guesses from the voice.\n" }
+            if let who = m.invited, !who.isEmpty { out += "Invited (from the calendar): \(who.joined(separator: ", "))\n" }
+            if m.speakerKeys.contains(where: m.guessed) { out += "Names ending in ? are guesses (from the voice, or from a one-to-one invite).\n" }
             if let g = m.gapSummary { out += "Warning: \(g). The transcript may be missing those parts; retranscribe_call can fill them from the saved audio (ask the user first).\n" }
             if let r = m.rerunSummary { out += r + "\n" }
             out += "\n"

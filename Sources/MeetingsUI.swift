@@ -836,7 +836,9 @@ func askRename(_ m: Meeting, _ key: String) {
     a.informativeText = "Changes every line by \(m.name(key)) in this call. Use a name another speaker already has to merge the two."
     // Type a name, or pick someone named in an earlier call.
     let field = NSComboBox(frame: NSRect(x: 0, y: 0, width: 260, height: 26))
-    field.addItems(withObjectValues: People.shared.names)
+    // People on this call's invite come first.
+    let invited = m.unusedInvitees
+    field.addItems(withObjectValues: invited + People.shared.names.filter { n in !invited.contains { $0.caseInsensitiveCompare(n) == .orderedSame } })
     field.completes = true
     field.numberOfVisibleItems = 10
     field.stringValue = m.names?[key] ?? m.guesses?[key] ?? ""
@@ -892,6 +894,13 @@ struct SpeakerMenu: View {
             Divider()
             if m.guessed(line.key), let g = m.guesses?[line.key] {
                 Button("Yes, this is \(g)") { MeetingStore.shared.rename(m.id, line.key, to: g) }
+            }
+            if line.key != "You" && !m.unusedInvitees.isEmpty {
+                Section("Invited to this call") {
+                    ForEach(m.unusedInvitees, id: \.self) { n in
+                        Button("\(m.name(line.key)) is \(n)") { MeetingStore.shared.rename(m.id, line.key, to: n) }
+                    }
+                }
             }
             Button("Rename \(m.name(line.key)) everywhere…") { askRename(m, line.key) }
             Divider()

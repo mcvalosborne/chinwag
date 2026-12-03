@@ -732,7 +732,7 @@ struct SettingsPane: View {
                         Toggle("", isOn: $s.offerCallRecording).appSwitch()
                     }
                     SettingRow(title: "Name calls from your calendar",
-                               detail: "Calls are named after the calendar event happening at the time, such as \"Weekly sync\" instead of \"Google Meet call\". Reads your calendars on this Mac; asks for access the first time.") {
+                               detail: "Calls are named after the calendar event happening at the time, such as \"Weekly sync\" instead of \"Google Meet call\". The people invited are offered as names for the speakers, and on a one-to-one call the other person is named for you. Reads your calendars on this Mac; asks for access the first time.") {
                         Toggle("", isOn: Binding(get: { s.nameCallsFromCalendar }, set: { on in
                             guard on else { s.nameCallsFromCalendar = false; return }
                             if CallCalendar.authorized { s.nameCallsFromCalendar = true; return }

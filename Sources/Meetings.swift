@@ -29,6 +29,20 @@ struct Meeting: Codable, Identifiable, Hashable {
     var names: [String: String]?   // speaker key ("S1", "You", "Them") → the name the user gave it
     var guesses: [String: String]? // speaker key → a name Chinwag guessed from the voice, not yet confirmed
     var rerun: Rerun?               // the latest "transcribe again", and what came of it
+    var invited: [String]?          // other people on the calendar invite (not you), when known
+
+    /// Invited people not already used as a name in this call, for quick picks when renaming.
+    var unusedInvitees: [String] {
+        let used = Set(speakerKeys.map { name($0).lowercased() })
+        return (invited ?? []).filter { !used.contains($0.lowercased()) }
+    }
+    /// With exactly one other person invited and one voice on the other side, that's who it is.
+    /// Kept as a guess (shown with "?") until the user confirms it.
+    mutating func guessFromInvite() {
+        guard let only = invited, only.count == 1, names?["Them"] == nil, guesses?["Them"] == nil,
+              !lines.contains(where: { $0.speaker != nil }) else { return }
+        guesses = (guesses ?? [:]).merging(["Them": only[0]]) { a, _ in a }
+    }
 
     /// A "transcribe again" request and its outcome. The new transcript only replaces the old one
     /// when it's about as good or better; the old one is kept as the previous version either way.
@@ -112,6 +126,7 @@ struct Meeting: Codable, Identifiable, Hashable {
     var markdown: String {
         var out = "# \(title)\n\n\(start.formatted(date: .abbreviated, time: .shortened)) · \(clock(duration))"
         if let app = app { out += " · \(app)" }
+        if let who = invited, !who.isEmpty { out += "\nInvited: " + who.joined(separator: ", ") }
         out += "\n\n"
         for l in lines { out += "**\(name(l.key))** (\(clock(l.t))): \(l.text)\n\n" }
         return out
@@ -706,9 +721,11 @@ final class MeetingRecorder: ObservableObject {
         guard !isRecording, !finishing else { return }
         let now = Date()
         let stamp = DateFormatter(); stamp.dateFormat = "yyyy-MM-dd HH.mm.ss"
-        let title = CallCalendar.eventTitle(at: now, app: app) ?? app.map { "\($0) call" } ?? "Call"
+        let cal = CallCalendar.match(at: now, app: app)
+        let title = cal?.title ?? app.map { "\($0) call" } ?? "Call"
         let safe = String(title.map { "/:\\".contains($0) ? "-" : $0 }.prefix(80))
-        let m = Meeting(start: now, title: title, app: app, file: "\(stamp.string(from: now)) \(safe).md")
+        var m = Meeting(start: now, title: title, app: app, file: "\(stamp.string(from: now)) \(safe).md")
+        if let who = cal?.invited, !who.isEmpty { m.invited = who; m.guessFromInvite() }
         MeetingStore.shared.add(m)
         meetingID = m.id
         self.sourceKey = sourceKey
@@ -1135,6 +1152,7 @@ final class MeetingRecorder: ObservableObject {
                     if let n = m.names { let kept = n.filter { !$0.key.hasPrefix("S") }; m.names = kept.isEmpty ? nil : kept }
                     m.guesses = guesses.isEmpty ? nil : guesses
                     for i in m.lines.indices { if let k = assign[m.lines[i].id] { m.lines[i].speaker = k.isEmpty ? nil : k } }
+                    m.guessFromInvite()   // a known voice wins; otherwise a one-to-one invite names "Them"
                 }
                 debugLog("speakers \(id.uuidString.prefix(8)) found=\(found) labelled=\(assign.count) mixed=\(mixed.count) guessed=\(guesses.count)")
                 self.speakersID = nil

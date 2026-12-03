@@ -2,8 +2,9 @@ import EventKit
 import Foundation
 
 /// Names a call after the calendar event it belongs to ("Weekly sync with Tom" instead of
-/// "Google Meet call"). Off until the user turns it on in Settings, which asks macOS for calendar
-/// access. Only the event's title is used, read on this Mac; nothing is sent anywhere.
+/// "Google Meet call"), and remembers who was invited so the other side can be named. Off until the
+/// user turns it on in Settings, which asks macOS for calendar access. Read on this Mac; nothing is
+/// sent anywhere.
 enum CallCalendar {
     static let store = EKEventStore()
     static var authorized: Bool { EKEventStore.authorizationStatus(for: .event) == .fullAccess }
@@ -14,7 +15,28 @@ enum CallCalendar {
 
     /// The event this call most likely belongs to: happening now or starting within 15 minutes,
     /// not all-day. One whose link matches the call app wins, then the one starting nearest now.
-    static func eventTitle(at date: Date, app: String?) -> String? {
+    /// The matched event's title and the other people invited (not you, not rooms).
+    struct Match { var title: String; var invited: [String] }
+
+    static func match(at date: Date, app: String?) -> Match? {
+        guard let e = event(at: date, app: app), let title = e.title?.trimmingCharacters(in: .whitespacesAndNewlines) else { return nil }
+        var seen = Set<String>()
+        let invited = (e.attendees ?? []).compactMap { p -> String? in
+            guard !p.isCurrentUser, p.participantType == .person || p.participantType == .unknown else { return nil }
+            return displayName(p)
+        }.filter { seen.insert($0.lowercased()).inserted }
+        return Match(title: title, invited: invited)
+    }
+
+    /// A participant's name, or one made from their email address ("tom.small@…" → "Tom Small").
+    private static func displayName(_ p: EKParticipant) -> String? {
+        if let n = p.name?.trimmingCharacters(in: .whitespacesAndNewlines), !n.isEmpty, !n.contains("@") { return n }
+        let email = p.url.absoluteString.replacingOccurrences(of: "mailto:", with: "")
+        guard let local = email.split(separator: "@").first, !local.isEmpty else { return nil }
+        return local.split(whereSeparator: { ".-_+".contains($0) }).map { $0.prefix(1).uppercased() + $0.dropFirst() }.joined(separator: " ")
+    }
+
+    private static func event(at date: Date, app: String?) -> EKEvent? {
         guard Settings.shared.nameCallsFromCalendar, authorized else { return nil }
         let pred = store.predicateForEvents(withStart: date.addingTimeInterval(-4 * 3600), end: date.addingTimeInterval(15 * 60), calendars: nil)
         let events = store.events(matching: pred).filter {
@@ -32,6 +54,6 @@ enum CallCalendar {
             if ma != mb { return ma }
             return abs(a.startDate.timeIntervalSince(date)) < abs(b.startDate.timeIntervalSince(date))
         }.first
-        return best?.title?.trimmingCharacters(in: .whitespacesAndNewlines)
+        return best
     }
 }
