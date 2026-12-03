@@ -1,5 +1,6 @@
 import AppKit
 import SwiftUI
+import Charts
 
 // MARK: Brand
 /// Colours from the landing pages: bottle green, cream and ink, with ink-blue for you and
@@ -274,6 +275,7 @@ struct EngineStatus: View {
 // MARK: Home
 struct HomeView: View {
     @ObservedObject var s = Settings.shared
+    @ObservedObject var st = Stats.shared
     @ObservedObject var h = History.shared
     @ObservedObject var ui = UIState.shared
 
@@ -284,10 +286,11 @@ struct HomeView: View {
                 if !ui.axTrusted { PermissionBanner() }
                 hero
                 HStack(spacing: 12) {
-                    StatCard(value: "\(h.wordsToday)", label: "Words today", icon: "text.word.spacing")
-                    StatCard(value: "\(h.today.count)", label: "Snippets today", icon: "text.bubble")
-                    StatCard(value: "\(h.minutesSaved) min", label: "Time saved vs typing", icon: "bolt")
+                    StatCard(value: "\(st.today.words)", label: "Words today", icon: "text.word.spacing")
+                    StatCard(value: "\(st.today.snippets)", label: "Snippets today", icon: "text.bubble")
+                    StatCard(value: Stats.format(st.today.minutesSaved), label: "Time saved today", icon: "bolt")
                 }
+                TimeSavedChart()
                 HStack {
                     Text("Recent").font(.headline)
                     Spacer()
@@ -373,6 +376,61 @@ struct PageHeader: View {
             Text(title).font(Brand.serif(28))
             Text(subtitle).font(.system(size: 13)).foregroundStyle(.secondary)
         }
+    }
+}
+
+/// Bar chart of minutes saved per day, with a range picker. Hover a bar for that day's figure.
+final class ChartUI: ObservableObject {
+    @Published var range = 30          // days; 0 = everything on record
+    @Published var hovered: Date?
+}
+
+struct TimeSavedChart: View {
+    @ObservedObject var st = Stats.shared
+    @StateObject private var c = ChartUI()
+
+    var body: some View {
+        let range = c.range, hovered = c.hovered
+        let pts = st.series(days: range == 0 ? nil : range)
+        let total = pts.reduce(0) { $0 + $1.minutes }
+        let picked = hovered.flatMap { h in pts.first { Calendar.current.isDate($0.date, inSameDayAs: h) } }
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(alignment: .top) {
+                VStack(alignment: .leading, spacing: 3) {
+                    Text("Time saved vs typing").font(.headline)
+                    Text(picked.map { "\(Stats.format($0.minutes)) on \($0.date.formatted(.dateTime.weekday(.abbreviated).day().month()))" }
+                         ?? "\(Stats.format(total)) \(range == 0 ? "in total" : "in the last \(range) days")")
+                        .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                }
+                Spacer()
+                Picker("", selection: $c.range) {
+                    Text("Week").tag(7); Text("Month").tag(30); Text("3 months").tag(90); Text("All").tag(0)
+                }
+                .pickerStyle(.segmented).labelsHidden().frame(width: 270)
+            }
+            Chart(pts, id: \.date) { p in
+                BarMark(x: .value("Day", p.date, unit: .day), y: .value("Minutes", p.minutes))
+                    .foregroundStyle(picked == nil || Calendar.current.isDate(p.date, inSameDayAs: picked!.date) ? Brand.accent : Brand.accent.opacity(0.35))
+                    .cornerRadius(2)
+            }
+            .chartXSelection(value: $c.hovered)
+            .chartYAxis {
+                AxisMarks(position: .leading) { v in
+                    AxisGridLine()
+                    AxisValueLabel { if let m = v.as(Double.self) { Text("\(Int(m))m").font(.caption2) } }
+                }
+            }
+            .frame(height: 150)
+            .overlay {
+                if total == 0 {
+                    Text("Dictate something and your time saved shows up here.").font(.caption).foregroundStyle(.secondary)
+                }
+            }
+            Text("Typing at \(Int(Stats.typingWPM)) words a minute, minus the time spent talking. Dictation only, not calls.")
+                .font(.caption2).foregroundStyle(.tertiary)
+        }
+        .padding(16)
+        .card(14)
     }
 }
 

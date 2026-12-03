@@ -628,8 +628,10 @@ final class App: NSObject, NSApplicationDelegate {
                     self.setIcon(.idle); self.overlay.hide()
                     return
                 }
+                let snippet = Snippet(text: text, raw: rawText, seconds: dur, app: app)
+                Stats.shared.record(snippet)   // numbers only; kept even with history off
                 if self.s.saveHistory {
-                    History.shared.add(Snippet(text: text, raw: rawText, seconds: dur, app: app))
+                    History.shared.add(snippet)
                     self.buildMenu()
                 }
                 self.setIcon(.idle)
@@ -775,6 +777,12 @@ final class App: NSObject, NSApplicationDelegate {
             Snippet(date: now.addingTimeInterval(-90000), text: "Remind me to renew the Vercel domain before the end of the month.", raw: "", seconds: 4, app: "Notes"),
             Snippet(date: now.addingTimeInterval(-96000), text: "Onboarding should start with one person, not the company form.", raw: "", seconds: 5, app: "Linear"),
         ]
+        var sample: [String: DayStats] = [:]
+        for i in 0..<30 {
+            let words = [0, 220, 410, 180, 650, 90, 0, 0, 380, 520, 300, 710, 240, 0, 0, 460, 330, 590, 270, 810, 120, 0, 0, 400, 560, 350, 690, 280, 140, 300][i]
+            if words > 0 { sample[Stats.key(now.addingTimeInterval(Double(i - 29) * 86400))] = DayStats(words: words, seconds: Double(words) / 2.2, snippets: words / 30) }
+        }
+        Stats.shared.setSample(sample)
         UIState.shared.engineReady = true
         MeetingStore.shared.readOnly = true
         MeetingStore.shared.meetings = [

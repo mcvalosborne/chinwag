@@ -22,7 +22,7 @@ cp Resources/AppIcon.icns $APP/Contents/Resources/
 
 # Icon for AI apps (sent in the MCP handshake) and the Claude Desktop extension (Chinwag.mcpb,
 # kept in Resources for Settings → Connect an AI and attached to each release).
-VERSION=0.7.9
+VERSION=0.8.0
 ICONS=build/icons.iconset && iconutil -c iconset Resources/AppIcon.icns -o $ICONS
 cp $ICONS/icon_128x128.png $APP/Contents/Resources/mcp-icon.png
 rm -rf build/mcpb && cp -R mcpb build/mcpb && cp $ICONS/icon_512x512.png build/mcpb/icon.png

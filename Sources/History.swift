@@ -47,10 +47,4 @@ final class History: ObservableObject {
     var today: [Snippet] { items.filter { Calendar.current.isDateInToday($0.date) } }
     var wordsToday: Int { today.reduce(0) { $0 + $1.words } }
     var totalWords: Int { items.reduce(0) { $0 + $1.words } }
-    /// Typing at ~40 wpm vs the time actually spent speaking.
-    var minutesSaved: Int {
-        let typing = Double(totalWords) / 40.0
-        let speaking = items.reduce(0) { $0 + $1.seconds } / 60.0
-        return max(0, Int((typing - speaking).rounded()))
-    }
 }
