@@ -52,7 +52,7 @@ enum MCPServer {
 
     static let tools: [[String: Any]] = [
         ["name": "list_calls",
-         "description": "List recorded calls, newest first: id, title, date, length, speakers, and whether it's still recording.",
+         "description": "List recorded calls, newest first: id, title, date, length, speakers, how far the text reaches, any long stretches with no text, and whether it's still recording.",
          "inputSchema": ["type": "object", "properties": [
             "limit": ["type": "integer", "description": "How many calls (default 20)."],
             "query": ["type": "string", "description": "Only calls whose title, app or speaker names contain this."]]]],
@@ -84,7 +84,7 @@ enum MCPServer {
             }.prefix(int(a["limit"]) ?? 20)
             if found.isEmpty { return "No calls found." }
             return found.map { m in
-                "- \(m.title) · \(date(m.start)) · \(clock(m.duration))\(m.end == nil ? " · RECORDING NOW" : "")\n  id: \(m.id.uuidString)\n  speakers: \(m.speakerKeys.map { label(m, $0) }.joined(separator: ", ")) · \(m.words) words"
+                "- \(m.title) · \(date(m.start)) · \(clock(m.duration))\(m.end == nil ? " · RECORDING NOW" : "")\n  id: \(m.id.uuidString)\n  speakers: \(m.speakerKeys.map { label(m, $0) }.joined(separator: ", ")) · \(m.words) words · text up to \(clock(m.lines.map(\.last).max() ?? 0))" + (m.gapSummary.map { "\n  WARNING: \($0); the transcript may be incomplete" } ?? "")
             }.joined(separator: "\n")
         case "get_call":
             let all = meetings()
@@ -96,6 +96,7 @@ enum MCPServer {
             if let app = m.app { out += " · \(app)" }
             out += m.end == nil ? " · still recording, the latest lines may be rough drafts\n" : "\n"
             if m.speakerKeys.contains(where: m.guessed) { out += "Names ending in ? are guesses from the voice.\n" }
+            if let g = m.gapSummary { out += "Warning: \(g). The transcript may be missing those parts; the user can transcribe the call again in Chinwag.\n" }
             out += "\n"
             out += lines.isEmpty ? "(No lines yet.)" : lines.map { "[\(clock($0.t))] \(label(m, $0.key)): \($0.text)" }.joined(separator: "\n")
             return out

@@ -49,6 +49,24 @@ struct Meeting: Codable, Identifiable, Hashable {
     }
 
     var duration: Double { (end ?? Date()).timeIntervalSince(start) }
+    /// Stretches of five minutes or more with no text at all, in a finished call: usually the
+    /// speech engine stopped, not silence. Long quiet spells do happen, so this is a hint to check.
+    var gaps: [(from: Double, to: Double)] {
+        guard end != nil, duration > 300 else { return [] }
+        var out: [(Double, Double)] = []
+        var cursor = 0.0
+        for l in lines.sorted(by: { $0.t < $1.t }) {
+            if l.t - cursor >= 300 { out.append((cursor, l.t)) }
+            cursor = max(cursor, l.last)
+        }
+        if duration - cursor >= 300 { out.append((cursor, duration)) }
+        return out
+    }
+    var gapSummary: String? {
+        let g = gaps
+        guard !g.isEmpty else { return nil }
+        return "No text for " + g.map { "\(clock($0.from))–\(clock($0.to))" }.joined(separator: ", ") + " of \(clock(duration))"
+    }
     var words: Int { lines.reduce(0) { $0 + $1.text.split(whereSeparator: { $0.isWhitespace }).count } }
 
     var markdown: String {
@@ -603,6 +621,10 @@ final class MeetingRecorder: ObservableObject {
     @Published private(set) var meetingID: UUID?
     /// The speech engine failed twice in a row during this call.
     @Published var engineTrouble = false
+    /// Speech is coming in but no text has come back for a minute (the engine has stalled).
+    @Published var stalled = false
+    /// The computer's audio is being captured but has been silent since the call started.
+    @Published var themSilent = false
     /// The meeting being transcribed again from its saved audio, and how far along (0–1).
     @Published var rerunID: UUID?
     @Published var rerunProgress = 0.0
@@ -611,6 +633,14 @@ final class MeetingRecorder: ObservableObject {
     /// The meeting whose mixed lines are being split after its speakers were found (editing allowed).
     @Published var splittingID: UUID?
     private var failStreak = 0                // main thread
+    // Watchdog (main thread): pieces answered since the last text, when text last arrived, and
+    // whether anything went wrong, so a call with gaps is transcribed again from its audio.
+    private var piecesSinceText = 0
+    private var lastTextAt = Date()
+    private var failedPieces = 0
+    private var stalls = 0
+    private var themHeard = false             // on q
+    private var watchdog: Timer?
     private(set) var sourceKey: String?       // the call app that triggered the recording, for auto-stop
     var onStateChange: (() -> Void)?
 
@@ -656,7 +686,7 @@ final class MeetingRecorder: ObservableObject {
             seg.onLevel = { [weak self] rms, talking in
                 if let self = self {
                     if rms > (self.peak[who] ?? 0) { self.peak[who] = rms }
-                    if who == "Them" { self.gate?.heard(rms) }
+                    if who == "Them" { self.gate?.heard(rms); if rms > 0.0005 { self.themHeard = true } }
                 }
                 DispatchQueue.main.async {
                     let lv = MeetingLevels.shared
@@ -679,6 +709,8 @@ final class MeetingRecorder: ObservableObject {
         startDate = now
         lineFor = [:]
         failStreak = 0; engineTrouble = false
+        stalled = false; themSilent = false; piecesSinceText = 0; lastTextAt = now; failedPieces = 0; stalls = 0
+        q.sync { themHeard = false }
         let writers = Dictionary(uniqueKeysWithValues: CallAudio.sides.compactMap { w in
             CallAudioWriter(CallAudio.url(m.id, w, "wav"), start: now).map { (w, $0) } })
         q.sync { audio = writers }
@@ -705,6 +737,7 @@ final class MeetingRecorder: ObservableObject {
             DispatchQueue.main.async { self.systemAudioOK = ok; debugLog("meeting systemAudio=\(ok)") }
         }
         outputWatch = Timer.scheduledTimer(withTimeInterval: 3, repeats: true) { [weak self] _ in self?.followOutputDevice() }
+        watchdog = Timer.scheduledTimer(withTimeInterval: 5, repeats: true) { [weak self] _ in self?.checkHealth() }
         isRecording = true
         debugLog("meeting start app=\(app ?? "manual") echoGate=\(gateOn)")
         onStateChange?()
@@ -742,6 +775,8 @@ final class MeetingRecorder: ObservableObject {
         isRecording = false
         finishing = true
         outputWatch?.invalidate(); outputWatch = nil
+        watchdog?.invalidate(); watchdog = nil
+        stalled = false; themSilent = false
         Mic.shared.meetingSink = nil
         Mic.shared.setMeeting(false)
         tapQueue.async { self.stopTap() }
@@ -776,12 +811,18 @@ final class MeetingRecorder: ObservableObject {
                 draining = false
                 let id = queueMeetingID
                 DispatchQueue.main.async {
+                    self.finishing = false
                     if let id = id {
                         MeetingStore.shared.clearDrafts(id)
                         let wrapUp = { if Settings.shared.callAudioDays == 0 { CallAudio.delete(id) } else { CallAudio.pack(id) } }
-                        if Settings.shared.findSpeakers { self.findSpeakers(id, then: wrapUp) } else { wrapUp() }
+                        // Pieces were lost (engine failures or a stall): go through the saved audio
+                        // again now, rather than leave a transcript with holes nobody notices.
+                        if (self.failedPieces > 0 || self.stalls > 0) && !CallAudio.files(id).isEmpty {
+                            debugLog("call had gaps (failed=\(self.failedPieces) stalls=\(self.stalls)), transcribing again")
+                            self.retranscribe(id, quiet: true, then: wrapUp)
+                        } else if Settings.shared.findSpeakers { self.findSpeakers(id, then: wrapUp) } else { wrapUp() }
                     }
-                    self.finishing = false; self.onStateChange?()
+                    self.onStateChange?()
                 }
             }
             return
@@ -802,8 +843,9 @@ final class MeetingRecorder: ObservableObject {
             }
             let s = Settings.shared
             let context = self.context(for: job, in: id)
-            let vocab = s.vocab.map(\.word).filter { !$0.isEmpty }.joined(separator: ", ")
-            let prompt = [vocab, context].filter { !$0.isEmpty }.joined(separator: ". ")
+            // No vocabulary list here: on short call clips it pulls the engine towards those words
+            // ("Cool" became a name on the list). The sounds-like corrections still apply below.
+            let prompt = context
             delegate.transcribe(Mic.wav(job.samples), prompt: prompt, attempt: 0, background: true) { raw in
                 let rawText = (raw ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
                 DispatchQueue.main.async {
@@ -813,12 +855,34 @@ final class MeetingRecorder: ObservableObject {
                     let text = Cleanup.basic(rawText, vocab: s.vocab, removeFillers: false)
                     // On near-silence the speech model sometimes just repeats the context it was given.
                     let ok = MeetingRecorder.keep(text, seconds: seconds) && !(context.count > 0 && tokens(text).count >= 3 && context.lowercased().contains(text.lowercased().trimmingCharacters(in: .punctuationCharacters)))
+                    if raw == nil { self.failedPieces += 1; debugLog(String(format: "call piece failed who=%@ t=%.0f secs=%.1f", job.who, job.t, seconds)) }
+                    else if !ok && !text.isEmpty { debugLog(String(format: "call piece filtered who=%@ t=%.0f secs=%.1f words=%d", job.who, job.t, seconds, tokens(text).count)) }
+                    if ok { self.piecesSinceText = 0; self.lastTextAt = Date(); if self.stalled { self.stalled = false } }
+                    else if !job.final { self.piecesSinceText += 1 }
                     if job.final { self.finish(job, ok ? text : nil, in: id) }
                     else if ok { self.addDraft(job, text, seconds, in: id) }
                     next()
                 }
             }
         }
+    }
+
+    /// Every 5 s during a call. Speech has been sent but nothing has come back for a minute: the
+    /// engine has stalled, so say so and restart it. And if the computer's audio has been silent
+    /// since the start, the other side isn't being heard at all.
+    private func checkHealth() {   // main thread
+        guard isRecording else { return }
+        let quietFor = Date().timeIntervalSince(lastTextAt)
+        if piecesSinceText >= 6 && quietFor > 60 {
+            if !stalled {
+                stalled = true; stalls += 1
+                debugLog(String(format: "call stalled: %d pieces, no text for %.0f s, restarting engine", piecesSinceText, quietFor))
+                delegate.restartStuckServer()
+            } else if Int(quietFor) % 60 < 5 { delegate.restartStuckServer() }
+        }
+        let heard = q.sync { themHeard }
+        let silent = systemAudioOK && !heard && Date().timeIntervalSince(startDate) > 45
+        if themSilent != silent { themSilent = silent; if silent { debugLog("call: computer audio silent since start") } }
     }
 
     /// The last few words said before this audio, so the speech model knows what came before.
@@ -862,11 +926,10 @@ final class MeetingRecorder: ObservableObject {
     /// Transcribes a finished call again from its saved audio and replaces its lines. Each side is cut
     /// into turns the same way as during the call; every turn gets one pass. The old lines stay if
     /// the speech engine keeps failing.
-    func retranscribe(_ id: UUID) {
-        guard rerunID == nil, speakersID == nil, splittingID == nil, !isRecording, !finishing, let m = MeetingStore.shared.meetings.first(where: { $0.id == id }) else { return }
+    func retranscribe(_ id: UUID, quiet: Bool = false, then: (() -> Void)? = nil) {
+        guard rerunID == nil, speakersID == nil, splittingID == nil, !isRecording, !finishing, let m = MeetingStore.shared.meetings.first(where: { $0.id == id }) else { then?(); return }
         rerunID = id; rerunProgress = 0
         let vocabList = Settings.shared.vocab
-        let vocab = vocabList.map(\.word).filter { !$0.isEmpty }.joined(separator: ", ")
         DispatchQueue.global(qos: .userInitiated).async {
             let base = Date(timeIntervalSince1970: 0)
             // Each turn is kept as a range into its side's audio, not a copy of it.
@@ -904,7 +967,7 @@ final class MeetingRecorder: ObservableObject {
             for (n, job) in jobs.enumerated() {
                 let seconds = Double(job.n) / 16000
                 let context = (out.lines.last { $0.who == job.who && $0.last > job.t - 20 }?.text.split(separator: " ").suffix(25).joined(separator: " ")) ?? ""
-                let prompt = [vocab, context].filter { !$0.isEmpty }.joined(separator: ". ")
+                let prompt = context   // no vocabulary list: see pump()
                 let done = DispatchSemaphore(value: 0)
                 var raw: String?
                 autoreleasepool {
@@ -930,13 +993,15 @@ final class MeetingRecorder: ObservableObject {
                 let ok = !jobs.isEmpty && !anyFailed
                 if ok {
                     MeetingStore.shared.update(id) { $0.lines = out.lines }
-                } else {
+                } else if !quiet {
                     let a = NSAlert()
                     a.messageText = "Couldn't transcribe the call again"
                     a.informativeText = (jobs.isEmpty ? "No speech was found in the saved audio." : "The speech engine didn't respond for part of the call.") + " The transcript was left as it was."
                     a.runModal()
                 }
-                defer { if ok && Settings.shared.findSpeakers { self.findSpeakers(id) } }
+                defer {
+                    if ok && Settings.shared.findSpeakers { self.findSpeakers(id, then: then) } else { then?() }
+                }
                 debugLog("rerun \(id.uuidString.prefix(8)) turns=\(jobs.count) lines=\(out.lines.count) ok=\(ok)")
                 self.rerunID = nil
             }
@@ -1068,7 +1133,7 @@ final class MeetingRecorder: ObservableObject {
             guard hi - lo > 8000 else { continue }
             let done = DispatchSemaphore(value: 0)
             var raw: String?
-            delegate.transcribe(Mic.wav(Array(samples[lo..<hi])), prompt: vocab.map(\.word).filter { !$0.isEmpty }.joined(separator: ", "), attempt: 0, background: true) { raw = $0; done.signal() }
+            delegate.transcribe(Mic.wav(Array(samples[lo..<hi])), prompt: "", attempt: 0, background: true) { raw = $0; done.signal() }
             done.wait()
             guard let r = raw else { return nil }
             let text = Cleanup.basic(r.trimmingCharacters(in: .whitespacesAndNewlines), vocab: vocab, removeFillers: false)
@@ -1082,7 +1147,9 @@ final class MeetingRecorder: ObservableObject {
     /// Whisper invents short stock phrases from noise; drop those and non-speech markers.
     static func keep(_ text: String, seconds: Double) -> Bool {
         if text.isEmpty || text.hasPrefix("[") || text.hasPrefix("(") || text.hasPrefix("♪") || text.hasPrefix("*") { return false }
-        let stock: Set<String> = ["thank you.", "thank you", "thanks for watching!", "thanks for watching.", "you", "bye.", ".", "so", "okay."]
+        // "Okay." and "Bye." used to be here, but they're real replies; the engine's own uncertainty
+        // (App.speech) now catches the ones invented from noise.
+        let stock: Set<String> = ["thank you.", "thank you", "thanks for watching!", "thanks for watching.", "you", ".", "so"]
         if seconds < 2.0 && stock.contains(text.lowercased()) { return false }
         // A line that is only "Um," or "Uh..." says nothing.
         let fillers: Set<String> = ["um", "uh", "erm", "er", "hmm", "mm", "ah", "oh"]
@@ -1090,7 +1157,7 @@ final class MeetingRecorder: ObservableObject {
         if !words.isEmpty && words.allSatisfy({ fillers.contains($0) }) { return false }
         // Whisper also invents short scraps like "And the" from a breath or a click. A line of up to
         // three words that are all joining words carries no meaning, so it goes too.
-        let joiners: Set<String> = ["and", "the", "a", "an", "but", "so", "or", "of", "to", "i", "it", "that", "then", "in", "is"]
+        let joiners: Set<String> = ["and", "the", "a", "an", "but", "so", "or", "of", "to", "i", "it", "that", "then", "in", "is", "i'm", "it's", "we", "just"]
         if words.count <= 3 && !words.isEmpty && words.allSatisfy({ joiners.contains($0) || fillers.contains($0) }) { return false }
         return true
     }

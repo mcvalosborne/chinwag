@@ -244,6 +244,14 @@ struct CallPillView: View {
                       systemImage: "exclamationmark.triangle.fill")
                     .font(.system(size: 11, weight: .medium)).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
             }
+            if rec.stalled && !rec.engineTrouble {
+                Label("No new text for a minute. Restarting the speech engine; the audio is saved and gaps are filled in after the call.", systemImage: "exclamationmark.triangle.fill")
+                    .font(.system(size: 11, weight: .medium)).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
+            }
+            if rec.themSilent {
+                Label("Not hearing the other side. Check the call's sound is playing through this Mac.", systemImage: "speaker.slash.fill")
+                    .font(.system(size: 11, weight: .medium)).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
+            }
             if pill.tall { CallLiveTranscript(meeting: meeting).frame(height: 300) }
             else { latest.frame(height: 30, alignment: .topLeading) }
         }
@@ -695,6 +703,15 @@ struct MeetingDetail: View {
         Text("\(m.start.formatted(date: .abbreviated, time: .shortened)) · \(clock(m.duration)) · \(m.words) words")
             .font(Brand.mono).foregroundStyle(.secondary)
         if !live { CallReceipt(m: m) }
+        if !live, rec.rerunID != m.id, let g = m.gapSummary {
+            HStack(spacing: 8) {
+                Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
+                Text("\(g). The speech engine may have stopped.").font(.caption).foregroundStyle(.secondary)
+                if !CallAudio.files(m.id).isEmpty && rec.speakersID == nil && rec.splittingID == nil && !rec.isRecording && !rec.finishing {
+                    Button("Transcribe again") { rec.retranscribe(m.id) }.controlSize(.small)
+                }
+            }
+        }
         if rec.speakersID == m.id {
             HStack(spacing: 8) {
                 ProgressView().controlSize(.small)
@@ -717,6 +734,14 @@ struct MeetingDetail: View {
         }
         if live && rec.engineTrouble {
             Text("The speech engine isn't responding, so some lines are missing. Chinwag is restarting it. The audio is still being saved.")
+                .font(.caption).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
+        }
+        if live && rec.stalled && !rec.engineTrouble {
+            Text("No new text for a minute, so Chinwag is restarting the speech engine. The audio is saved, and any gaps are filled in from it after the call.")
+                .font(.caption).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
+        }
+        if live && rec.themSilent {
+            Text("Chinwag isn't hearing the other side. Check the call's sound is playing through this Mac (not a phone or another device), and that it isn't muted.")
                 .font(.caption).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
         }
         if live && !rec.systemAudioOK {

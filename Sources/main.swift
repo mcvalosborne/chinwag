@@ -566,7 +566,9 @@ final class App: NSObject, NSApplicationDelegate {
     func sendPiece(_ samples: [Int16]) {
         let slot = pieces.count, session = pieceSession
         pieces.append(nil)
-        let vocab = s.vocab.map(\.word).filter { !$0.isEmpty }.joined(separator: ", ")
+        // The vocabulary list nudges the engine towards those words. On a short clip that nudge can
+        // win over what was said ("Cool" written as a name on the list), so only longer clips get it.
+        let vocab = samples.count >= 3 * 16000 ? s.vocab.map(\.word).filter { !$0.isEmpty }.joined(separator: ", ") : ""
         // The previous piece's last words help the engine carry the sentence on.
         let before = slot > 0 ? (pieces[slot - 1] ?? "").split(separator: " ").suffix(20).joined(separator: " ") : ""
         let prompt = [vocab, before].filter { !$0.isEmpty }.joined(separator: ". ")
@@ -679,7 +681,7 @@ final class App: NSObject, NSApplicationDelegate {
         func field(_ name: String, _ value: String) {
             body.append("--\(b)\r\nContent-Disposition: form-data; name=\"\(name)\"\r\n\r\n\(value)\r\n".data(using: .utf8)!)
         }
-        field("response_format", "text")
+        field("response_format", "verbose_json")
         field("temperature", "0.0")
         field("language", s.language)
         if !prompt.isEmpty { field("prompt", prompt) }
@@ -707,7 +709,7 @@ final class App: NSObject, NSApplicationDelegate {
                 } else { done(nil) }
                 return
             }
-            let text = data.flatMap { String(data: $0, encoding: .utf8) }
+            let text = data.flatMap { App.speech(from: $0) }
             // An error reply is never speech. Restart the server and try again; the retries above
             // cover the seconds it takes to load the model. Give up after about 3 tries.
             if let t = text, t.hasPrefix("{\"error\"") {
@@ -721,6 +723,28 @@ final class App: NSObject, NSApplicationDelegate {
             }
             done(text)
         }.resume()
+    }
+
+    /// The text of a verbose_json reply, or "" when it's most likely not speech. On noise Whisper
+    /// still writes something short ("The", "And I'm"), but it's unsure what language it heard:
+    /// measured 0.22–0.40 on noise and hum against 0.67+ on short real replies ("Cool", "Mm-hmm").
+    /// An error reply is passed through unchanged so the caller can restart the engine.
+    static func speech(from data: Data) -> String? {
+        guard let raw = String(data: data, encoding: .utf8) else { return nil }
+        guard let j = try? JSONSerialization.jsonObject(with: data) as? [String: Any], j["error"] == nil else { return raw }
+        let text = (j["text"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let sure = (j["detected_language_probability"] as? Double) ?? 1
+        let words = text.split(whereSeparator: { $0.isWhitespace }).count
+        // Short real replies come out a little unsure too (0.45–0.5 on call audio), and they matter.
+        let replies: Set<String> = ["yeah", "yes", "yep", "yup", "no", "nope", "okay", "ok", "right", "sure", "cool", "great", "thanks",
+                                    "perfect", "exactly", "nice", "bye", "hi", "hello", "true", "totally", "absolutely", "alright", "mm-hmm", "uh-huh", "lovely", "brilliant", "cheers"]
+        let said = text.lowercased().split { !$0.isLetter && $0 != "-" && $0 != "'" }.map(String.init)
+        let isReply = !said.isEmpty && said.allSatisfy { replies.contains($0) }
+        if sure < 0.5 && words <= 3 && !isReply {
+            debugLog(String(format: "dropped unsure piece words=%d lang=%.2f", words, sure))
+            return ""
+        }
+        return text
     }
 
     // MARK: Paste into focused field. The transcript stays on the clipboard afterwards,
