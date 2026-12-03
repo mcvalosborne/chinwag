@@ -42,9 +42,11 @@ Chinwag can act as a local [MCP](https://modelcontextprotocol.io) server, so an 
 claude mcp add --scope user chinwag -- /Applications/Chinwag.app/Contents/MacOS/Chinwag --mcp
 ```
 
-**Codex, Cursor and other apps** that run local MCP servers: Settings → Connect an AI copies the config. The command is `Chinwag.app/Contents/MacOS/Chinwag` with the argument `--mcp`.
+**Codex** (including Codex in the ChatGPT Mac app): `codex mcp add chinwag -- /Applications/Chinwag.app/Contents/MacOS/Chinwag --mcp`
 
-It gives the AI four read-only tools: `list_calls`, `get_call`, `search` and `recent_dictations`. It reads files on your Mac and opens no network port. Chinwag itself still uploads nothing, but the AI app sends whatever it reads to its own servers, so only connect one you're happy to share transcripts with. Apps that only take remote connectors over the web (the ChatGPT and Grok websites) can't reach it.
+**Cursor and other apps** that run local MCP servers: Settings → Connect an AI copies the config. The command is `Chinwag.app/Contents/MacOS/Chinwag` with the argument `--mcp`.
+
+It gives the AI four read-only tools: `list_calls`, `get_call`, `search` and `recent_dictations`. It reads files on your Mac and opens no network port. Chinwag itself still uploads nothing, but the AI app sends whatever it reads to its own servers, so only connect one you're happy to share transcripts with. ChatGPT's chat and Grok Bot run connectors on their own computers, so they can't start it. Settings → Connect an AI has a prompt that points Grok Bot (or any AI app that can read files on your Mac) at the transcript files, and for ChatGPT you can copy a transcript from the call. Full guide: [connect Chinwag to Claude, ChatGPT, Codex, Cursor and Grok](https://chinwag.uk/blog/connect-chinwag-to-ai).
 
 ## Build from source
 
