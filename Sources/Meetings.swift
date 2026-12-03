@@ -1039,14 +1039,38 @@ final class MeetingRecorder: ObservableObject {
                     var over: [Int: Double] = [:]
                     for t in turns where t.end > a && t.start < b { over[t.speaker, default: 0] += min(b, t.end) - max(a, t.start) }
                     if over.isEmpty {
-                        // No speech found inside the line: take whoever talked closest to it, if close.
-                        if let near = turns.min(by: { abs($0.start - a) < abs($1.start - a) }), abs(near.start - a) < 3 { assign[l.id] = "S\(near.speaker)" }
+                        // No speech found inside the line: take whoever talked closest to it. Leaving
+                        // it as plain "Them" made one person show up under two or three labels.
+                        let gap = { (t: Speakers.Turn) in t.end < a ? a - t.end : max(0, t.start - b) }
+                        if let near = turns.min(by: { gap($0) < gap($1) }) { assign[l.id] = "S\(near.speaker)" }
                         continue
                     }
                     let ranked = over.sorted { $0.value > $1.value }
                     assign[l.id] = "S\(ranked[0].key)"
                     // Worth splitting only when the second person really talks in it, not a blip.
                     if ranked.count > 1, ranked[1].value >= 2, b - a >= 5 { mixed.append((l, ranked[1].value)) }
+                }
+                // A "speaker" with a sliver of the talk (under 3%, five lines or fewer) is nearly
+                // always the same person on a different microphone moment: give those lines the
+                // label of the lines around them. Down to one speaker, everything is plain "Them".
+                if found >= 2 && count == nil {
+                    var talk: [String: Double] = [:]
+                    for t in turns { talk["S\(t.speaker)", default: 0] += t.end - t.start }
+                    let total = max(1, talk.values.reduce(0, +))
+                    let them = m.lines.filter { $0.who == "Them" }.sorted { $0.t < $1.t }
+                    let lineCount = Dictionary(grouping: them.compactMap { assign[$0.id] }, by: { $0 }).mapValues(\.count)
+                    let tiny = Set(talk.filter { $0.value / total < 0.03 && (lineCount[$0.key] ?? 0) <= 5 }.keys)
+                    if !tiny.isEmpty && tiny.count < talk.count {
+                        for (i, l) in them.enumerated() where tiny.contains(assign[l.id] ?? "") {
+                            let before = them[..<i].reversed().lazy.compactMap { assign[$0.id] }.first { !tiny.contains($0) }
+                            let after = them[(i + 1)...].lazy.compactMap { assign[$0.id] }.first { !tiny.contains($0) }
+                            if let k = before ?? after { assign[l.id] = k }
+                        }
+                        mixed.removeAll { tiny.contains(assign[$0.line.id] ?? "") }
+                        let left = Set(them.compactMap { assign[$0.id] }.filter { !$0.isEmpty })
+                        debugLog("speakers folded \(tiny.count) tiny group(s), \(left.count) left")
+                        if left.count < 2 { for l in them { assign[l.id] = "" }; mixed = [] }
+                    }
                 }
             }
             DispatchQueue.main.async {
