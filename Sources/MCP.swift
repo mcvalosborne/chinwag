@@ -161,6 +161,18 @@ enum MCPSetup {
     /// The Claude Desktop extension bundled in the app; opening it shows Claude's install dialog.
     static var desktopExtension: URL? { Bundle.main.url(forResource: "Chinwag", withExtension: "mcpb") }
     static var claudeCode: String { "claude mcp add --scope user chinwag -- \"\(path)\" --mcp" }
+    static var codex: String { "codex mcp add chinwag -- \"\(path)\" --mcp" }
+    /// For AI apps that can't run a local connector but can read files on this Mac (Grok Bot and similar).
+    static var filesPrompt: String {
+        let dir = MCPServer.dir.path
+        return """
+        Chinwag, my dictation and call-notes app, keeps my call transcripts on this Mac. When I ask about my calls or dictation, use your access to my Mac's files to read them. Only read these files; never change, move or delete anything.
+
+        - Calls: one Markdown file per call in "\(dir)/meetings/". The most recently modified .md file is the latest call. A call that's still going is saved as it happens, so read the file again for the newest lines.
+        - Each call file starts with the title, then the date, length and app. Each line after that is "**Speaker** (mm:ss): what they said". "You" is me.
+        - Dictation history: "\(dir)/history.json", a JSON list, newest first. Each item has date, text (what I said, tidied) and app (where it was pasted).
+        """
+    }
     static var json: String {
         "{\n  \"mcpServers\": {\n    \"chinwag\": {\n      \"command\": \"\(path)\",\n      \"args\": [\"--mcp\"]\n    }\n  }\n}"
     }

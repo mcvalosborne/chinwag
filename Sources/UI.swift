@@ -780,7 +780,19 @@ struct SettingsPane: View {
                     SettingRow(title: "Claude Code", detail: "Paste the command in Terminal.") {
                         Button("Copy command") { copyToClipboard(MCPSetup.claudeCode) }.controlSize(.small)
                     }
-                    SettingRow(title: "Codex, Cursor and others",
+                    SettingRow(title: "Codex and the ChatGPT app's Codex",
+                               detail: "Paste the command in Terminal, then start a new Codex session.") {
+                        Button("Copy command") { copyToClipboard(MCPSetup.codex) }.controlSize(.small)
+                    }
+                    SettingRow(title: "Grok Bot and other AI apps with access to your Mac",
+                               detail: "Their connectors run on their own computers, so give them this prompt instead. It points them at the transcript files on this Mac.") {
+                        Button("Copy prompt") { copyToClipboard(MCPSetup.filesPrompt) }.controlSize(.small)
+                    }
+                    SettingRow(title: "ChatGPT chat",
+                               detail: "ChatGPT's chat can't reach apps on your Mac. Open a call and click Copy transcript, then paste it into ChatGPT.") {
+                        Button("Show transcripts") { NSWorkspace.shared.open(MCPServer.dir.appendingPathComponent("meetings")) }.controlSize(.small)
+                    }
+                    SettingRow(title: "Cursor and others",
                                detail: "Any app that runs local MCP servers. Add this to its MCP settings.") {
                         Button("Copy config") { copyToClipboard(MCPSetup.json) }.controlSize(.small)
                     }
