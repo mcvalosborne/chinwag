@@ -79,6 +79,7 @@ final class Settings: ObservableObject {
     }
     /// Show the "start recording?" prompt when a call app starts using the microphone.
     @Published var offerCallRecording: Bool { didSet { d.set(offerCallRecording, forKey: "offerCallRecording") } }
+    @Published var nameCallsFromCalendar: Bool { didSet { d.set(nameCallsFromCalendar, forKey: "nameCallsFromCalendar") } }
     /// Remove what the speakers play from the microphone during a call recording.
     @Published var echoCancel: Bool { didSet { d.set(echoCancel, forKey: "echoCancel") } }
     /// Small floating strip with the meters and latest line while a call is recorded.
@@ -123,6 +124,7 @@ final class Settings: ObservableObject {
         appearance = d.string(forKey: "appearance") ?? "system"
         showInDock = d.bool(forKey: "showInDock")
         offerCallRecording = d.bool(forKey: "offerCallRecording")
+        nameCallsFromCalendar = d.bool(forKey: "nameCallsFromCalendar")
         echoCancel = d.bool(forKey: "echoCancel")
         showCallPill = d.bool(forKey: "showCallPill")
         callAudioDays = d.integer(forKey: "callAudioDays")

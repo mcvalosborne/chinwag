@@ -701,8 +701,9 @@ final class MeetingRecorder: ObservableObject {
         guard !isRecording, !finishing else { return }
         let now = Date()
         let stamp = DateFormatter(); stamp.dateFormat = "yyyy-MM-dd HH.mm.ss"
-        let title = app.map { "\($0) call" } ?? "Call"
-        let m = Meeting(start: now, title: title, app: app, file: "\(stamp.string(from: now)) \(title).md")
+        let title = CallCalendar.eventTitle(at: now, app: app) ?? app.map { "\($0) call" } ?? "Call"
+        let safe = String(title.map { "/:\\".contains($0) ? "-" : $0 }.prefix(80))
+        let m = Meeting(start: now, title: title, app: app, file: "\(stamp.string(from: now)) \(safe).md")
         MeetingStore.shared.add(m)
         meetingID = m.id
         self.sourceKey = sourceKey

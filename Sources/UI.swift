@@ -731,6 +731,22 @@ struct SettingsPane: View {
                                detail: "Shows a prompt when Zoom, Meet, Teams, WhatsApp, FaceTime, Slack or Discord starts using the microphone. Nothing is recorded until you press Record.") {
                         Toggle("", isOn: $s.offerCallRecording).appSwitch()
                     }
+                    SettingRow(title: "Name calls from your calendar",
+                               detail: "Calls are named after the calendar event happening at the time, such as \"Weekly sync\" instead of \"Google Meet call\". Reads your calendars on this Mac; asks for access the first time.") {
+                        Toggle("", isOn: Binding(get: { s.nameCallsFromCalendar }, set: { on in
+                            guard on else { s.nameCallsFromCalendar = false; return }
+                            if CallCalendar.authorized { s.nameCallsFromCalendar = true; return }
+                            CallCalendar.requestAccess { ok in
+                                s.nameCallsFromCalendar = ok
+                                if !ok {
+                                    let a = NSAlert(); a.messageText = "Chinwag can't see your calendars"
+                                    a.informativeText = "Allow it in System Settings → Privacy & Security → Calendars, then turn this on again."
+                                    a.addButton(withTitle: "Open Settings"); a.addButton(withTitle: "Cancel")
+                                    if a.runModal() == .alertFirstButtonReturn, let u = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Calendars") { NSWorkspace.shared.open(u) }
+                                }
+                            }
+                        })).appSwitch()
+                    }
                     SettingRow(title: "Floating call strip",
                                detail: "While a call is recorded, a small strip shows the timer, who is being heard and the latest line. Drag it anywhere.") {
                         Toggle("", isOn: $s.showCallPill).appSwitch()

@@ -6,7 +6,7 @@ APP=build/Chinwag.app
 rm -rf build && mkdir -p $APP/Contents/MacOS $APP/Contents/Resources
 swiftc -O Sources/*.swift -o $APP/Contents/MacOS/Chinwag \
   -target "$(uname -m)-apple-macos14" \
-  -framework AppKit -framework AVFoundation -framework Carbon -framework SwiftUI
+  -framework AppKit -framework AVFoundation -framework EventKit -framework Carbon -framework SwiftUI
 
 # App icon: rendered from SwiftUI once, then committed as Resources/AppIcon.icns
 if [ ! -f Resources/AppIcon.icns ]; then
@@ -22,7 +22,7 @@ cp Resources/AppIcon.icns $APP/Contents/Resources/
 
 # Icon for AI apps (sent in the MCP handshake) and the Claude Desktop extension (Chinwag.mcpb,
 # kept in Resources for Settings → Connect an AI and attached to each release).
-VERSION=0.9.0
+VERSION=0.9.1
 ICONS=build/icons.iconset && iconutil -c iconset Resources/AppIcon.icns -o $ICONS
 cp $ICONS/icon_128x128.png $APP/Contents/Resources/mcp-icon.png
 rm -rf build/mcpb && cp -R mcpb build/mcpb && cp $ICONS/icon_512x512.png build/mcpb/icon.png
@@ -47,6 +47,7 @@ cat > $APP/Contents/Info.plist <<PLIST
   </dict></array>
   <key>LSMinimumSystemVersion</key><string>14.0</string>
   <key>NSAudioCaptureUsageDescription</key><string>Chinwag records the computer's audio during a call you choose to record, to transcribe the other side locally.</string>
+  <key>NSCalendarsFullAccessUsageDescription</key><string>Chinwag names your recorded calls after the calendar event happening at the time. It only reads event titles, on this Mac.</string>
   <key>NSMicrophoneUsageDescription</key><string>Chinwag records your voice to transcribe it locally.</string>
 </dict></plist>
 PLIST
