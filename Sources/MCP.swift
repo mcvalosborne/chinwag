@@ -2,8 +2,9 @@ import Foundation
 
 /// `Chinwag --mcp` runs a Model Context Protocol server on stdin/stdout, so an AI app you choose
 /// (Claude Desktop, Claude Code, Codex…) can read your call transcripts and dictation history.
-/// It only reads files in ~/Library/Application Support/Chinwag, opens no network port and changes
-/// nothing. A call that's still being recorded is readable too: the app saves it as lines arrive.
+/// It reads files in ~/Library/Application Support/Chinwag and opens no network port. Its one action,
+/// retranscribe_call, asks the running app to transcribe a call again; the app keeps the old
+/// transcript as the previous version and only replaces it with one that's as good or better. A call that's still being recorded is readable too: the app saves it as lines arrive.
 enum MCPServer {
     static let dir = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Application Support/Chinwag")
 
@@ -66,6 +67,10 @@ enum MCPServer {
          "inputSchema": ["type": "object", "required": ["query"], "properties": [
             "query": ["type": "string", "description": "Words to find (case-insensitive; every word must appear in the line)."],
             "limit": ["type": "integer", "description": "Most results (default 30)."]]]],
+        ["name": "retranscribe_call",
+         "description": "Ask Chinwag to transcribe a finished call again from its saved audio, using its own speech engine on this Mac (no audio is sent to you). Use it when get_call or list_calls warns about a gap, or the user asks. Guardrails: the current transcript is saved as the previous version first, and the new one only replaces it if it covers at least as much of the call and keeps at least 90% of the words; otherwise the old one stays. It runs in the background, about a minute for every 6 minutes of call: check the result with get_call afterwards. Ask the user before using it.",
+         "inputSchema": ["type": "object", "required": ["id"], "properties": [
+            "id": ["type": "string", "description": "Call id from list_calls."]]]],
         ["name": "recent_dictations",
          "description": "Recent dictation snippets (what was spoken and pasted), newest first.",
          "inputSchema": ["type": "object", "properties": [
@@ -96,7 +101,8 @@ enum MCPServer {
             if let app = m.app { out += " · \(app)" }
             out += m.end == nil ? " · still recording, the latest lines may be rough drafts\n" : "\n"
             if m.speakerKeys.contains(where: m.guessed) { out += "Names ending in ? are guesses from the voice.\n" }
-            if let g = m.gapSummary { out += "Warning: \(g). The transcript may be missing those parts; the user can transcribe the call again in Chinwag.\n" }
+            if let g = m.gapSummary { out += "Warning: \(g). The transcript may be missing those parts; retranscribe_call can fill them from the saved audio (ask the user first).\n" }
+            if let r = m.rerunSummary { out += r + "\n" }
             out += "\n"
             out += lines.isEmpty ? "(No lines yet.)" : lines.map { "[\(clock($0.t))] \(label(m, $0.key)): \($0.text)" }.joined(separator: "\n")
             return out
@@ -117,6 +123,16 @@ enum MCPServer {
                 if out.count >= limit { break }
             }
             return out.isEmpty ? "Nothing found for \"\(words.joined(separator: " "))\"." : out.joined(separator: "\n")
+        case "retranscribe_call":
+            guard let raw = a["id"] as? String, let m = meetings().first(where: { $0.id.uuidString.caseInsensitiveCompare(raw) == .orderedSame }) else { return "No call with that id. Use list_calls." }
+            if m.end == nil { return "That call is still being recorded. Ask again after it ends." }
+            if m.rerun?.state == "running" { return "Chinwag is already transcribing that call again. Check with get_call in a few minutes." }
+            if CallAudio.files(m.id).isEmpty { return "Chinwag no longer has the audio for that call (it keeps call audio for the number of days set in Settings), so it can't be transcribed again." }
+            guard let url = URL(string: "chinwag://retranscribe?id=\(m.id.uuidString)") else { return nil }
+            let p = Process(); p.executableURL = URL(fileURLWithPath: "/usr/bin/open"); p.arguments = ["-g", url.absoluteString]
+            do { try p.run(); p.waitUntilExit() } catch { return "Couldn't reach the Chinwag app: \(error.localizedDescription)" }
+            let mins = max(1, Int((m.duration / 360).rounded(.up)))
+            return "Asked Chinwag to transcribe \"\(m.title)\" again. It takes about \(mins) minute\(mins == 1 ? "" : "s"). The current transcript stays unless the new one is as good or better, and if it's replaced it's kept as the previous version. Check the result with get_call."
         case "recent_dictations":
             let words = ((a["query"] as? String) ?? "").lowercased().split(separator: " ").map(String.init)
             let found = snippets().filter { s in words.allSatisfy { s.text.lowercased().contains($0) } }.prefix(int(a["limit"]) ?? 20)

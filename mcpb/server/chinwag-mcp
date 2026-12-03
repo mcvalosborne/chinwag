@@ -1,5 +1,5 @@
 #!/bin/sh
-# Claude Desktop extension entry point: starts the read-only MCP server built into Chinwag.app,
+# Claude Desktop extension entry point: starts the MCP server built into Chinwag.app,
 # wherever it's installed. Everything it reads stays on this Mac until the AI app asks for it.
 find_app() {
   for a in "/Applications/Chinwag.app" "$HOME/Applications/Chinwag.app"; do

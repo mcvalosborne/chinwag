@@ -4,7 +4,7 @@
   "display_name": "Chinwag",
   "version": "VERSION",
   "description": "Ask Claude about your Chinwag call transcripts and dictations, including a call that's still going.",
-  "long_description": "Reads the call transcripts and dictation history that [Chinwag](https://chinwag.uk) keeps on your Mac. Read-only: it changes nothing and opens no network port. Needs the Chinwag app installed.\n\nChinwag itself uploads nothing, but Claude sends what it reads to Anthropic, like anything else you share in a chat.",
+  "long_description": "Reads the call transcripts and dictation history that [Chinwag](https://chinwag.uk) keeps on your Mac. It opens no network port and can't delete anything. It can also ask Chinwag to transcribe a call again from its saved audio; the old transcript is kept unless the new one is as good or better. Needs the Chinwag app installed.\n\nChinwag itself uploads nothing, but Claude sends what it reads to Anthropic, like anything else you share in a chat.",
   "author": { "name": "Chinwag", "url": "https://chinwag.uk" },
   "repository": { "type": "git", "url": "https://github.com/mcvalosborne/chinwag" },
   "homepage": "https://chinwag.uk",
@@ -19,7 +19,8 @@
     { "name": "list_calls", "description": "List recorded calls, newest first." },
     { "name": "get_call", "description": "The transcript of a call. Leave out the id for the latest or live call." },
     { "name": "search", "description": "Find words across every call and dictation." },
-    { "name": "recent_dictations", "description": "Recent dictation snippets, newest first." }
+    { "name": "recent_dictations", "description": "Recent dictation snippets, newest first." },
+    { "name": "retranscribe_call", "description": "Ask Chinwag to transcribe a call again from its saved audio; keeps the old transcript unless the new one is as good or better." }
   ],
   "keywords": ["transcripts", "meetings", "dictation", "calls"],
   "license": "MIT",

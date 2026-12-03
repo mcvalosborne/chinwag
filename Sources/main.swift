@@ -141,7 +141,7 @@ final class App: NSObject, NSApplicationDelegate {
         if let id = MeetingStore.shared.cutOff.max(by: { a, b in
             (MeetingStore.shared.meetings.first { $0.id == a }?.start ?? .distantPast) < (MeetingStore.shared.meetings.first { $0.id == b }?.start ?? .distantPast) }),
            !CallAudio.files(id).isEmpty {
-            DispatchQueue.main.asyncAfter(deadline: .now() + 5) { debugLog("cut-off call, transcribing again"); MeetingRecorder.shared.retranscribe(id) }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 5) { debugLog("cut-off call, transcribing again"); MeetingRecorder.shared.retranscribe(id, quiet: true, by: "Chinwag, after it quit mid-call") }
         }
         pingTimer = Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { [weak self] _ in self?.pingServer() }
         HotKey.shared.onDown = { [weak self] slot in slot == 0 ? self?.keyDown() : self?.handsFreeDown() }
@@ -368,7 +368,16 @@ final class App: NSObject, NSApplicationDelegate {
     }
 
     func application(_ application: NSApplication, open urls: [URL]) {
-        urls.forEach { ChipIn.shared.handle($0) }
+        for url in urls {
+            // chinwag://retranscribe?id=<call id>, sent by Chinwag's own connector when an AI app asks.
+            if url.scheme == "chinwag", url.host == "retranscribe",
+               let id = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems?.first(where: { $0.name == "id" })?.value.flatMap(UUID.init) {
+                debugLog("retranscribe asked by AI app \(id.uuidString.prefix(8))")
+                MeetingRecorder.shared.retranscribe(id, quiet: true, by: "your AI app")
+            } else {
+                ChipIn.shared.handle(url)
+            }
+        }
     }
 
     @objc func openWindow() {

@@ -703,6 +703,21 @@ struct MeetingDetail: View {
         Text("\(m.start.formatted(date: .abbreviated, time: .shortened)) · \(clock(m.duration)) · \(m.words) words")
             .font(Brand.mono).foregroundStyle(.secondary)
         if !live { CallReceipt(m: m) }
+        if !live, rec.rerunID != m.id, let r = m.rerunSummary {
+            HStack(spacing: 8) {
+                Image(systemName: "arrow.clockwise").foregroundStyle(.secondary)
+                Text(r).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                if MeetingStore.shared.hasPrevious(m.id) && rec.speakersID == nil && rec.splittingID == nil {
+                    Button("Restore previous version") {
+                        let a = NSAlert()
+                        a.messageText = "Restore the previous version of this transcript?"
+                        a.informativeText = "The current version is kept as the previous one, so you can switch back."
+                        a.addButton(withTitle: "Restore"); a.addButton(withTitle: "Cancel")
+                        if a.runModal() == .alertFirstButtonReturn { MeetingStore.shared.restorePrevious(m.id) }
+                    }.controlSize(.small)
+                }
+            }
+        }
         if !live, rec.rerunID != m.id, let g = m.gapSummary {
             HStack(spacing: 8) {
                 Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)

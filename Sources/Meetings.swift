@@ -28,6 +28,46 @@ struct Meeting: Codable, Identifiable, Hashable {
     var file: String     // name of the Markdown copy
     var names: [String: String]?   // speaker key ("S1", "You", "Them") → the name the user gave it
     var guesses: [String: String]? // speaker key → a name Chinwag guessed from the voice, not yet confirmed
+    var rerun: Rerun?               // the latest "transcribe again", and what came of it
+
+    /// A "transcribe again" request and its outcome. The new transcript only replaces the old one
+    /// when it's about as good or better; the old one is kept as the previous version either way.
+    struct Rerun: Codable, Hashable {
+        var date: Date
+        var by: String                 // "you", "after the call", "your AI app"
+        var state: String              // "running", "new", "old", "failed", "busy"
+        var before: Score?
+        var after: Score?
+        var note: String?
+    }
+    struct Score: Codable, Hashable { var words: Int; var coverage: Double }
+    var score: Score { Score(words: words, coverage: coverage) }
+    /// Share of the call that has text: the union of every line's span over the call's length.
+    var coverage: Double {
+        guard duration > 1 else { return lines.isEmpty ? 0 : 1 }
+        var covered = 0.0, cursor = 0.0
+        for l in lines.sorted(by: { $0.t < $1.t }) {
+            let a = max(l.t, cursor), b = max(l.last, l.t + 0.5)
+            if b > a { covered += b - a }
+            cursor = max(cursor, b)
+        }
+        return min(1, covered / duration)
+    }
+    var rerunSummary: String? {
+        guard let r = rerun else { return nil }
+        let when = r.date.formatted(date: .abbreviated, time: .shortened)
+        let nums: String = {
+            guard let b = r.before, let a = r.after else { return "" }
+            return " (words \(b.words) → \(a.words), text covers \(Int(b.coverage * 100))% → \(Int(a.coverage * 100))% of the call)"
+        }()
+        switch r.state {
+        case "running": return "Being transcribed again (asked by \(r.by), \(when))."
+        case "new": return "Transcribed again \(when), asked by \(r.by): the new transcript was kept\(nums). The previous version is saved."
+        case "old": return "Transcribed again \(when), asked by \(r.by): the old transcript was kept, because \(r.note ?? "the new one wasn't as good")\(nums)."
+        case "busy": return "Couldn't transcribe again \(when): \(r.note ?? "Chinwag was busy")."
+        default: return "Transcribing again failed \(when): \(r.note ?? "the speech engine didn't respond"). The transcript was left as it was."
+        }
+    }
 
     /// A name guessed from the voice that the user hasn't confirmed.
     func guessed(_ key: String) -> Bool { names?[key] == nil && guesses?[key] != nil }
@@ -103,12 +143,34 @@ final class MeetingStore: ObservableObject {
             // The app quit mid-call: close the meeting at its last line.
             if m.end == nil { m.end = m.start.addingTimeInterval((m.lines.map(\.last).max() ?? 0) + 5); cutOff.append(m.id) }
             for i in m.lines.indices { m.lines[i].draft = nil }
+            if m.rerun?.state == "running" { m.rerun?.state = "failed"; m.rerun?.note = "Chinwag quit before it finished" }
             all.append(m)
         }
         meetings = all.sorted { $0.start > $1.start }
     }
 
     func add(_ m: Meeting) { meetings.insert(m, at: 0); save(m) }
+
+    /// One earlier version of each call, kept when a "transcribe again" replaces its transcript.
+    /// In a subfolder so it's never read as a call of its own.
+    func previousURL(_ id: UUID) -> URL { dir.appendingPathComponent("previous/\(id.uuidString).json") }
+    func hasPrevious(_ id: UUID) -> Bool { FileManager.default.fileExists(atPath: previousURL(id).path) }
+    func savePrevious(_ m: Meeting) {
+        guard !readOnly else { return }
+        let enc = JSONEncoder(); enc.dateEncodingStrategy = .iso8601
+        try? FileManager.default.createDirectory(at: previousURL(m.id).deletingLastPathComponent(), withIntermediateDirectories: true)
+        try? enc.encode(m).write(to: previousURL(m.id), options: .atomic)
+    }
+    /// Swaps the call with its previous version, so restoring can itself be undone.
+    func restorePrevious(_ id: UUID) {
+        let dec = JSONDecoder(); dec.dateDecodingStrategy = .iso8601
+        guard let cur = meetings.first(where: { $0.id == id }), let data = try? Data(contentsOf: previousURL(id)),
+              var old = try? dec.decode(Meeting.self, from: data) else { return }
+        savePrevious(cur)
+        old.file = cur.file
+        old.rerun = cur.rerun.map { var r = $0; r.state = "old"; r.note = "you restored the previous version"; return r }
+        update(id) { $0 = old }
+    }
 
     func update(_ id: UUID, _ change: (inout Meeting) -> Void) {
         guard let i = meetings.firstIndex(where: { $0.id == id }) else { return }
@@ -820,7 +882,7 @@ final class MeetingRecorder: ObservableObject {
                         // again now, rather than leave a transcript with holes nobody notices.
                         if (self.failedPieces > 0 || self.stalls > 0) && !CallAudio.files(id).isEmpty {
                             debugLog("call had gaps (failed=\(self.failedPieces) stalls=\(self.stalls)), transcribing again")
-                            self.retranscribe(id, quiet: true, then: wrapUp)
+                            self.retranscribe(id, quiet: true, by: "after the call", then: wrapUp)
                         } else if Settings.shared.findSpeakers { self.findSpeakers(id, then: wrapUp) } else { wrapUp() }
                     }
                     self.onStateChange?()
@@ -927,8 +989,18 @@ final class MeetingRecorder: ObservableObject {
     /// Transcribes a finished call again from its saved audio and replaces its lines. Each side is cut
     /// into turns the same way as during the call; every turn gets one pass. The old lines stay if
     /// the speech engine keeps failing.
-    func retranscribe(_ id: UUID, quiet: Bool = false, then: (() -> Void)? = nil) {
-        guard rerunID == nil, speakersID == nil, splittingID == nil, !isRecording, !finishing, let m = MeetingStore.shared.meetings.first(where: { $0.id == id }) else { then?(); return }
+    func retranscribe(_ id: UUID, quiet: Bool = false, by: String = "you", then: (() -> Void)? = nil) {
+        guard let m = MeetingStore.shared.meetings.first(where: { $0.id == id }) else { then?(); return }
+        guard rerunID == nil, speakersID == nil, splittingID == nil, !isRecording, !finishing else {
+            let why = isRecording ? "Chinwag was recording a call; try again after it ends" : "Chinwag was busy with another call; try again in a few minutes"
+            MeetingStore.shared.update(id) { $0.rerun = Meeting.Rerun(date: Date(), by: by, state: "busy", note: why) }
+            then?(); return
+        }
+        guard !CallAudio.files(id).isEmpty else {
+            MeetingStore.shared.update(id) { $0.rerun = Meeting.Rerun(date: Date(), by: by, state: "failed", note: "this call's audio isn't saved any more") }
+            then?(); return
+        }
+        MeetingStore.shared.update(id) { $0.rerun = Meeting.Rerun(date: Date(), by: by, state: "running", before: m.score) }
         rerunID = id; rerunProgress = 0
         let vocabList = Settings.shared.vocab
         DispatchQueue.global(qos: .userInitiated).async {
@@ -992,16 +1064,46 @@ final class MeetingRecorder: ObservableObject {
                 // Replace the transcript only if every part came through. A partial redo would
                 // quietly lose lines the old transcript still has.
                 let ok = !jobs.isEmpty && !anyFailed
+                let store = MeetingStore.shared
+                let current = store.meetings.first { $0.id == id } ?? m
+                var replaced = false
                 if ok {
-                    MeetingStore.shared.update(id) { $0.lines = out.lines }
-                } else if !quiet {
-                    let a = NSAlert()
-                    a.messageText = "Couldn't transcribe the call again"
-                    a.informativeText = (jobs.isEmpty ? "No speech was found in the saved audio." : "The speech engine didn't respond for part of the call.") + " The transcript was left as it was."
-                    a.runModal()
+                    // Keep the new transcript only if it's about as good or better: it covers at least
+                    // as much of the call (2 points of slack) and keeps at least 90% of the words.
+                    var candidate = current; candidate.lines = out.lines
+                    let before = current.score, after = candidate.score
+                    var why: String?
+                    if after.coverage < before.coverage - 0.02 { why = "the new one covers less of the call" }
+                    else if Double(after.words) < Double(before.words) * 0.9 { why = "the new one has fewer words" }
+                    var useNew = why == nil
+                    if !useNew && !quiet {
+                        let a = NSAlert()
+                        a.messageText = "Keep the old transcript?"
+                        a.informativeText = "The new transcript looks worse: \(why!) (words \(before.words) → \(after.words), text covers \(Int(before.coverage * 100))% → \(Int(after.coverage * 100))% of the call)."
+                        a.addButton(withTitle: "Keep the old one"); a.addButton(withTitle: "Use the new one")
+                        useNew = a.runModal() == .alertSecondButtonReturn
+                        if useNew { why = nil }
+                    }
+                    if useNew {
+                        store.savePrevious(current)
+                        store.update(id) { $0.lines = out.lines; $0.rerun = Meeting.Rerun(date: Date(), by: by, state: "new", before: before, after: after) }
+                        replaced = true
+                    } else {
+                        store.update(id) { $0.rerun = Meeting.Rerun(date: Date(), by: by, state: "old", before: before, after: after, note: why) }
+                    }
+                } else {
+                    let why = jobs.isEmpty ? "no speech was found in the saved audio" : "the speech engine didn't respond for part of the call"
+                    store.update(id) { $0.rerun = Meeting.Rerun(date: Date(), by: by, state: "failed", before: current.score, note: why) }
+                    if !quiet {
+                        let a = NSAlert()
+                        a.messageText = "Couldn't transcribe the call again"
+                        a.informativeText = "The speech engine didn't respond for part of the call. The transcript was left as it was."
+                        if jobs.isEmpty { a.informativeText = "No speech was found in the saved audio. The transcript was left as it was." }
+                        a.runModal()
+                    }
                 }
                 defer {
-                    if ok && Settings.shared.findSpeakers { self.findSpeakers(id, then: then) } else { then?() }
+                    if replaced && Settings.shared.findSpeakers { self.findSpeakers(id, then: then) } else { then?() }
                 }
                 debugLog("rerun \(id.uuidString.prefix(8)) turns=\(jobs.count) lines=\(out.lines.count) ok=\(ok)")
                 self.rerunID = nil
