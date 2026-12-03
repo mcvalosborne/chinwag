@@ -226,7 +226,7 @@ final class App: NSObject, NSApplicationDelegate {
         }
         // Test hook: `--retranscribe <meeting id>` transcribes a saved call again from its audio.
         if let i = args.firstIndex(of: "--retranscribe"), i + 1 < args.count, let id = UUID(uuidString: args[i + 1]) {
-            DispatchQueue.main.asyncAfter(deadline: .now() + 3) { MeetingRecorder.shared.retranscribe(id) }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 3) { MeetingRecorder.shared.retranscribe(id, quiet: true, by: "a test run") }
         }
         // Test hook: `--meeting-test 20` records a call for 20 s, then stops.
         if let i = args.firstIndex(of: "--meeting-test"), i + 1 < args.count, let secs = Double(args[i + 1]) {
@@ -906,6 +906,7 @@ final class App: NSObject, NSApplicationDelegate {
 
 // `Chinwag --mcp`: answer an AI app over stdin/stdout instead of starting the app. See MCP.swift.
 if CommandLine.arguments.contains("--mcp") { MCPServer.run() }
+if let i = CommandLine.arguments.firstIndex(of: "--echo-test") { EchoTest.run(Array(CommandLine.arguments.dropFirst(i + 1))) }
 
 let app = NSApplication.shared
 let delegate = App()

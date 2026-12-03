@@ -4,7 +4,14 @@ set -e
 cd "$(dirname "$0")"
 APP=build/Chinwag.app
 rm -rf build && mkdir -p $APP/Contents/MacOS $APP/Contents/Resources
-swiftc -O Sources/*.swift -o $APP/Contents/MacOS/Chinwag \
+# SpeexDSP's echo canceller (Vendor/speexdsp, BSD-3), compiled to object files Swift links with.
+mkdir -p build/speex
+for c in Vendor/speexdsp/src/*.c; do
+  clang -c -O2 -arch "$(uname -m)" -mmacosx-version-min=14.0 -DFLOATING_POINT -DUSE_KISS_FFT -DEXPORT= \
+    -IVendor/speexdsp/include -IVendor/speexdsp/include/speex -IVendor/speexdsp/src "$c" -o "build/speex/$(basename "$c" .c).o"
+done
+swiftc -O Sources/*.swift build/speex/*.o -import-objc-header Vendor/speexdsp/bridge.h -Xcc -IVendor/speexdsp/include \
+  -o $APP/Contents/MacOS/Chinwag \
   -target "$(uname -m)-apple-macos14" \
   -framework AppKit -framework AVFoundation -framework EventKit -framework Carbon -framework SwiftUI
 

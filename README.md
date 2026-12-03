@@ -72,4 +72,4 @@ Chinwag is free. If it saves you a subscription, you can [chip in what you like]
 
 ## Licence
 
-MIT. See [LICENSE](LICENSE). whisper.cpp and the Whisper weights are MIT; sherpa-onnx is Apache 2.0.
+MIT. See [LICENSE](LICENSE). whisper.cpp and the Whisper weights are MIT; sherpa-onnx is Apache 2.0; the echo canceller is from [SpeexDSP](https://github.com/xiph/speexdsp) (BSD-3, in `Vendor/speexdsp`).

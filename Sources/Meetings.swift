@@ -616,63 +616,6 @@ final class SystemAudioTap {
 
 // MARK: Keeping the other side out of the microphone
 
-/// On speakers, the microphone hears the other side of the call. This silences the mic whenever
-/// its sound is no louder than the echo expected from what the computer is playing right now.
-/// It learns how strongly the speakers leak into the mic (close to nothing on headphones), so
-/// your own voice, which is much louder at the mic than the echo, still gets through.
-final class EchoGate {
-    private let frame = 1600                              // 100 ms
-    private var pending: [Int16] = []
-    private var held: [(samples: [Int16], rms: Float, at: Date)] = []   // mic frames waiting 300 ms
-    private var them: [(rms: Float, at: Date)] = []       // recent loudness of the computer audio
-    private var leak: Float?                              // mic loudness ÷ computer loudness, echo only
-    private var boot: [Float] = []
-    private var gated = 0, total = 0
-    var summary: String { String(format: "gate leak=%.3f silenced=%d/%d frames", leak ?? -1, gated, total) }
-
-    /// Loudness of the last 100 ms of computer audio.
-    func heard(_ rms: Float) {
-        them.append((rms, Date()))
-        if them.count > 30 { them.removeFirst() }
-    }
-
-    /// Takes mic audio in, gives mic audio out 300 ms later with echo-only stretches silenced.
-    /// The delay lets the matching computer audio arrive first, whichever stream is quicker.
-    func filter(_ chunk: [Int16]) -> [Int16] {
-        pending.append(contentsOf: chunk)
-        var out: [Int16] = []
-        while pending.count >= frame {
-            let f = Array(pending[0..<frame])
-            pending.removeFirst(frame)
-            var sum: Float = 0
-            for s in f { let v = Float(s) / 32768; sum += v * v }
-            held.append((f, sqrt(sum / Float(frame)), Date()))
-            if held.count > 3 { out.append(contentsOf: decide(held.removeFirst())) }
-        }
-        return out
-    }
-
-    private func decide(_ m: (samples: [Int16], rms: Float, at: Date)) -> [Int16] {
-        total += 1
-        // Loudest computer audio from 0.5 s before this mic frame to 0.3 s after: covers the room's
-        // ring and any lag between the two streams.
-        var ref: Float = 0
-        for t in them { let d = t.at.timeIntervalSince(m.at); if d > -0.5 && d < 0.3 { ref = max(ref, t.rms) } }
-        guard ref > 0.004 else { return m.samples }
-        let ratio = m.rms / ref
-        guard let l = leak else {
-            // First 1.5 s of the other side talking: measure the leak before acting on it.
-            boot.append(ratio)
-            if boot.count >= 15 { leak = boot.sorted()[7] }
-            return m.samples
-        }
-        // Learn only from frames that look like echo; you talking over them would inflate it.
-        if ratio < 4 * l { leak = l + 0.05 * (ratio - l) }
-        if m.rms < 2.5 * l * ref { gated += 1; return [Int16](repeating: 0, count: m.samples.count) }
-        return m.samples
-    }
-}
-
 // MARK: Recording a call
 
 final class MeetingRecorder: ObservableObject {
@@ -717,7 +660,7 @@ final class MeetingRecorder: ObservableObject {
     private var busy = false
     private var draining = false
     private var queueMeetingID: UUID?         // copy of meetingID owned by q
-    private var gate: EchoGate?               // on q
+    private var echo: LiveEcho?               // on q: takes the speakers' sound out of the mic
     private var peak: [String: Float] = [:]   // loudest moment per side, for the debug log (on q)
     private var lineFor: [UUID: UUID] = [:]   // turn → its line in the transcript (main thread)
     private var voice = VoiceLevel()          // on q
@@ -748,7 +691,7 @@ final class MeetingRecorder: ObservableObject {
             seg.onLevel = { [weak self] rms, talking in
                 if let self = self {
                     if rms > (self.peak[who] ?? 0) { self.peak[who] = rms }
-                    if who == "Them" { self.gate?.heard(rms); if rms > 0.0005 { self.themHeard = true } }
+                    if who == "Them", rms > 0.0005 { self.themHeard = true }
                 }
                 DispatchQueue.main.async {
                     let lv = MeetingLevels.shared
@@ -783,14 +726,14 @@ final class MeetingRecorder: ObservableObject {
             you = Segmenter(floor: 0.006); them = Segmenter(floor: 0.002); wire()
             accepting = true
         }
-        let gateOn = Settings.shared.echoCancel
-        q.sync { gate = gateOn ? EchoGate() : nil }
+        let echoOn = Settings.shared.echoCancel
+        q.sync { echo = echoOn ? LiveEcho(start: now) : nil }
         Mic.shared.meetingSink = { [weak self] chunk in
             self?.q.async {
                 guard let self = self, self.accepting else { return }
-                let c = self.gate?.filter(chunk) ?? chunk
-                self.audio["You"]?.write(c)
-                self.you.feed(c)
+                // The file keeps the mic as captured, so a re-transcription can redo the echo removal.
+                self.audio["You"]?.write(chunk)
+                if let e = self.echo { let c = e.feedMic(chunk); if !c.isEmpty { self.you.feed(c) } } else { self.you.feed(chunk) }
             }
         }
         Mic.shared.setMeeting(true)
@@ -802,14 +745,14 @@ final class MeetingRecorder: ObservableObject {
         outputWatch = Timer.scheduledTimer(withTimeInterval: 3, repeats: true) { [weak self] _ in self?.followOutputDevice() }
         watchdog = Timer.scheduledTimer(withTimeInterval: 5, repeats: true) { [weak self] _ in self?.checkHealth() }
         isRecording = true
-        debugLog("meeting start app=\(app ?? "manual") echoGate=\(gateOn)")
+        debugLog("meeting start app=\(app ?? "manual") echoCancel=\(echoOn)")
         onStateChange?()
     }
 
     private func startTap() -> Bool {
         guard #available(macOS 14.4, *) else { return false }
         let t = SystemAudioTap { [weak self] chunk in
-            self?.q.async { guard let self = self, self.accepting else { return }; self.audio["Them"]?.write(chunk); self.them.feed(chunk) }
+            self?.q.async { guard let self = self, self.accepting else { return }; self.audio["Them"]?.write(chunk); self.echo?.feedFar(chunk); self.them.feed(chunk) }
         }
         guard t.start() else { return false }
         debugLog("meeting tap on output \(t.outputUID)")
@@ -846,10 +789,11 @@ final class MeetingRecorder: ObservableObject {
         if let id = meetingID { MeetingStore.shared.update(id) { $0.end = Date() } }
         q.async {
             self.accepting = false
+            if let e = self.echo { let rest = e.flush(); if !rest.isEmpty { self.you.feed(rest) } }
             self.you.flush(); self.them.flush()
             self.audio.values.forEach { $0.close() }
             self.audio = [:]
-            debugLog(String(format: "meeting peaks you=%.4f them=%.4f ", self.peak["You"] ?? 0, self.peak["Them"] ?? 0) + (self.gate?.summary ?? "gate=off") + " " + self.voice.summary)
+            debugLog(String(format: "meeting peaks you=%.4f them=%.4f ", self.peak["You"] ?? 0, self.peak["Them"] ?? 0) + (self.echo.map { "echo frames=\($0.frames)" } ?? "echo=off") + " " + self.voice.summary)
             self.draining = true
             self.pump()
         }
@@ -1003,14 +947,18 @@ final class MeetingRecorder: ObservableObject {
         MeetingStore.shared.update(id) { $0.rerun = Meeting.Rerun(date: Date(), by: by, state: "running", before: m.score) }
         rerunID = id; rerunProgress = 0
         let vocabList = Settings.shared.vocab
+        let echoOn = Settings.shared.echoCancel
         DispatchQueue.global(qos: .userInitiated).async {
             let base = Date(timeIntervalSince1970: 0)
             // Each turn is kept as a range into its side's audio, not a copy of it.
             struct Turn { var who: String; var t: Double; var lo: Int; var n: Int }
             var jobs: [Turn] = []
             var audio: [String: [Int16]] = [:]
+            let them = CallAudio.load(id, "Them")
             for who in CallAudio.sides {
-                guard let samples = CallAudio.load(id, who) else { continue }
+                guard var samples = who == "Them" ? them : CallAudio.load(id, who) else { continue }
+                // Take the speakers' sound out of the mic, as during the call.
+                if who == "You", echoOn, let far = them { samples = EchoCanceller.clean(mic: samples, far: far) }
                 audio[who] = samples
                 let seg = Segmenter(floor: who == "You" ? 0.006 : 0.002)
                 seg.base = base

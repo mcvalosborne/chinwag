@@ -752,7 +752,7 @@ struct SettingsPane: View {
                         Toggle("", isOn: $s.showCallPill).appSwitch()
                     }
                     SettingRow(title: "Remove speaker echo",
-                               detail: "When you're on speakers, stops the other side showing up again as your words. Turn it off if your own words go missing while someone else is talking.") {
+                               detail: "When you're on speakers, takes the other side's voice out of your microphone, so it doesn't show up again as your words. Uses the call's own sound as the reference, on this Mac.") {
                         Toggle("", isOn: $s.echoCancel).appSwitch()
                     }
                     SettingRow(title: "Keep call audio",
