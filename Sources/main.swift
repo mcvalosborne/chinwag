@@ -130,6 +130,7 @@ final class App: NSObject, NSApplicationDelegate {
         if let i = args.firstIndex(of: "--make-icon"), i + 1 < args.count { makeIcon(to: args[i + 1]); return }
 
         if Installer.moveIfOnDiskImage() { return }
+        _ = NotesStore.shared   // before any call is saved: Markdown copies include notes
         Installer.ejectInstallerDisk()
         statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
         setIcon(.idle)
@@ -266,6 +267,8 @@ final class App: NSObject, NSApplicationDelegate {
         }
     }
 
+    @objc func flagMoment() { MeetingRecorder.shared.flag() }
+
     func buildMenu() {
         guard statusItem != nil else { return }   // screenshot mode has no menu bar icon
         let m = NSMenu()
@@ -274,6 +277,7 @@ final class App: NSObject, NSApplicationDelegate {
         m.addItem(.separator())
         m.addItem(withTitle: "Open Chinwag", action: #selector(openWindow), keyEquivalent: "o")
         m.addItem(withTitle: MeetingRecorder.shared.isRecording ? "Stop recording call" : "Record a call", action: #selector(toggleMeeting), keyEquivalent: "")
+        if MeetingRecorder.shared.isRecording { m.addItem(withTitle: "Flag this moment", action: #selector(flagMoment), keyEquivalent: "") }
         let recent = NSMenuItem(title: "Recent", action: nil, keyEquivalent: "")
         let sub = NSMenu()
         let items = History.shared.items.prefix(8)
@@ -670,12 +674,17 @@ final class App: NSObject, NSApplicationDelegate {
     }
 
     func transcribe(_ audio: Data, prompt: String, attempt: Int, background: Bool = false, done: @escaping (String?) -> Void) {
+        transcribeReply(audio, prompt: prompt, attempt: attempt, background: background) { done($0?.text) }
+    }
+
+    /// Like transcribe, with the confidence of each word as well.
+    func transcribeReply(_ audio: Data, prompt: String, attempt: Int, background: Bool = false, done: @escaping (Engine.Reply?) -> Void) {
         // Dictation goes first: the engine does one request at a time, so call work and
         // "transcribe again" wait while a dictation is in flight.
         if background {
             App.dictationLock.lock(); let busy = App.dictationInFlight > 0; App.dictationLock.unlock()
             if busy {
-                DispatchQueue.global().asyncAfter(deadline: .now() + 0.25) { self.transcribe(audio, prompt: prompt, attempt: attempt, background: true, done: done) }
+                DispatchQueue.global().asyncAfter(deadline: .now() + 0.25) { self.transcribeReply(audio, prompt: prompt, attempt: attempt, background: true, done: done) }
                 return
             }
         }
@@ -684,26 +693,15 @@ final class App: NSObject, NSApplicationDelegate {
         // Long enough for the clip (the engine runs ~10x faster than real time), short enough that a
         // frozen engine is noticed in seconds, not minutes.
         req.timeoutInterval = 20 + Double(audio.count) / 32000 * 0.5
-        let b = "chinwag-\(UUID().uuidString)"
-        req.setValue("multipart/form-data; boundary=\(b)", forHTTPHeaderField: "Content-Type")
-        var body = Data()
-        func field(_ name: String, _ value: String) {
-            body.append("--\(b)\r\nContent-Disposition: form-data; name=\"\(name)\"\r\n\r\n\(value)\r\n".data(using: .utf8)!)
-        }
-        field("response_format", "verbose_json")
-        field("temperature", "0.0")
-        field("language", s.language)
-        if !prompt.isEmpty { field("prompt", prompt) }
-        body.append("--\(b)\r\nContent-Disposition: form-data; name=\"file\"; filename=\"a.wav\"\r\nContent-Type: audio/wav\r\n\r\n".data(using: .utf8)!)
-        body.append(audio)
-        body.append("\r\n--\(b)--\r\n".data(using: .utf8)!)
+        let (body, type) = Engine.form(audio, prompt: prompt, language: s.language)
+        req.setValue(type, forHTTPHeaderField: "Content-Type")
         req.httpBody = body
         URLSession.shared.dataTask(with: req) { data, _, err in
             if let e = err as? URLError, e.code == .timedOut {
                 // Connected but no answer: the engine is frozen. Restart it and try once more.
                 self.restartStuckServer()
                 if attempt < 15 {
-                    DispatchQueue.global().asyncAfter(deadline: .now() + 2) { self.transcribe(audio, prompt: prompt, attempt: max(attempt, 10) + 5, background: background, done: done) }
+                    DispatchQueue.global().asyncAfter(deadline: .now() + 2) { self.transcribeReply(audio, prompt: prompt, attempt: max(attempt, 10) + 5, background: background, done: done) }
                 } else { done(nil) }
                 return
             }
@@ -713,7 +711,7 @@ final class App: NSObject, NSApplicationDelegate {
                 if attempt == 12 { self.restartStuckServer() }
                 if attempt < 20 {
                     DispatchQueue.global().asyncAfter(deadline: .now() + 0.5) {
-                        self.transcribe(audio, prompt: prompt, attempt: attempt + 1, background: background, done: done)
+                        self.transcribeReply(audio, prompt: prompt, attempt: attempt + 1, background: background, done: done)
                     }
                 } else { done(nil) }
                 return
@@ -725,12 +723,12 @@ final class App: NSObject, NSApplicationDelegate {
                 if attempt < 15 {
                     self.restartStuckServer()
                     DispatchQueue.global().asyncAfter(deadline: .now() + 2) {
-                        self.transcribe(audio, prompt: prompt, attempt: attempt + 5, background: background, done: done)
+                        self.transcribeReply(audio, prompt: prompt, attempt: attempt + 5, background: background, done: done)
                     }
                 } else { done(nil) }
                 return
             }
-            done(text)
+            done(text.map { Engine.Reply(text: $0, minConf: nil, words: []).withWords(from: data ?? Data()) })
         }.resume()
     }
 
@@ -823,15 +821,27 @@ final class App: NSObject, NSApplicationDelegate {
         MeetingStore.shared.meetings = [
             Meeting(start: now.addingTimeInterval(-3000), end: now.addingTimeInterval(-1260), title: "Zoom call", app: "Zoom", lines: [
                 MeetingLine(t: 4, who: "Them", text: "Thanks for making time. Shall we start with the launch date?", speaker: "S1"),
-                MeetingLine(t: 11, who: "You", text: "Yes. We're on track for the 14th, as long as the review comes back by Friday."),
+                MeetingLine(t: 11, who: "You", text: "Yes. We're on track for the 14th, as long as the review comes back by Friday.",
+                            doubts: [Doubt(said: "14th", alt: "40th", p: nil, key: true)]),
                 MeetingLine(t: 21, who: "Them", text: "Legal has it now. I asked them to prioritise it this week.", speaker: "S2"),
                 MeetingLine(t: 29, who: "Them", text: "Good. I'll chase the review today and confirm by email.", speaker: "S1"),
                 MeetingLine(t: 38, who: "You", text: "Perfect. I'll send the launch checklist after this."),
-            ], file: "sample.md", names: ["S1": "Tom Small"], guesses: ["S2": "Priya Shah"]),
+            ], file: "sample.md", names: ["S1": "Tom Small"], guesses: ["S2": "Priya Shah"], checked: now,
+               marks: [Meeting.Mark(t: 26, note: "Legal review is the blocker")]),
             Meeting(start: now.addingTimeInterval(-90000), end: now.addingTimeInterval(-88500), title: "Google Meet call", app: "Google Meet", lines: [
                 MeetingLine(t: 3, who: "You", text: "Can everyone see the dashboard?"),
             ], file: "sample2.md"),
         ]
+        if let first = MeetingStore.shared.meetings.first {
+            func note(_ kind: String, _ text: String, _ quote: String, _ who: String, _ t: Double, owner: String? = nil) -> CallNote {
+                CallNote(id: Notes.newID(), call: first.id, kind: kind, text: text, quote: quote, t: t, who: who, owner: owner, due: nil, replaces: nil, created: now, by: "Claude")
+            }
+            NotesStore.shared.setSample([
+                note("decision", "Launch on the 14th if legal's review is back by Friday.", "We're on track for the 14th, as long as the review comes back by Friday", "You", 11),
+                note("action", "Chase the legal review and confirm by email.", "I'll chase the review today and confirm by email", "Tom Small", 29, owner: "Tom Small"),
+                note("commitment", "Send the launch checklist after the call.", "I'll send the launch checklist after this", "You", 38, owner: "You"),
+            ])
+        }
         let tabs: [(Tab, String)] = [(.home, "home"), (.history, "history"), (.meetings, "meetings"), (.vocabulary, "vocabulary"), (.settings, "settings")]
         let m = OverlayModel()
         m.levels = (0..<32).map { (i: Int) -> CGFloat in
@@ -906,6 +916,7 @@ final class App: NSObject, NSApplicationDelegate {
 
 // `Chinwag --mcp`: answer an AI app over stdin/stdout instead of starting the app. See MCP.swift.
 if CommandLine.arguments.contains("--mcp") { MCPServer.run() }
+if CommandLine.arguments.contains("--eval") { Eval.run(CommandLine.arguments) }
 if let i = CommandLine.arguments.firstIndex(of: "--echo-test") { EchoTest.run(Array(CommandLine.arguments.dropFirst(i + 1))) }
 
 let app = NSApplication.shared

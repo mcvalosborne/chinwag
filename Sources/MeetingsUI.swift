@@ -231,6 +231,15 @@ struct CallPillView: View {
                 }
                 .buttonStyle(.plain).foregroundStyle(.white).help("Open the transcript")
                 if rec.isRecording {
+                    // Flag this moment; the count shows it worked.
+                    Button(action: { rec.flag() }) {
+                        HStack(spacing: 3) {
+                            Image(systemName: "flag.fill").font(.system(size: 9))
+                            if let n = meeting?.marks?.count, n > 0 { Text("\(n)").font(.system(size: 10, weight: .bold)) }
+                        }
+                        .padding(.horizontal, 6).frame(minWidth: 22, minHeight: 22).background(Capsule().fill(Color.orange.opacity(0.85)))
+                    }
+                    .buttonStyle(.plain).foregroundStyle(.white).help("Flag this moment, so it stands out in the transcript and to your AI app")
                     Button(action: { rec.stop() }) {
                         Image(systemName: "stop.fill").font(.system(size: 9))
                             .frame(width: 22, height: 22).background(Circle().fill(Brand.recording))
@@ -643,6 +652,18 @@ struct MeetingDetail: View {
     let m: Meeting
     @ObservedObject var rec = MeetingRecorder.shared
     @ObservedObject var ui = UIState.shared
+    @ObservedObject var player = LinePlayer.shared
+    @StateObject private var spot = CheckSpot()   // where "Next" last jumped to
+
+    /// Flags that fall after the previous line and up to this one.
+    func marks(before l: MeetingLine) -> [Meeting.Mark] {
+        guard let all = m.marks, !all.isEmpty, let i = m.lines.firstIndex(where: { $0.id == l.id }) else { return [] }
+        let from = i == 0 ? -Double.infinity : m.lines[i - 1].t
+        return all.filter { $0.t > from && $0.t <= l.t }.sorted { $0.t < $1.t }
+    }
+
+    /// Lines with names or numbers worth checking, in order.
+    var toCheck: [MeetingLine] { m.lines.filter { $0.doubts?.contains(where: \.important) == true } }
 
     var live: Bool { rec.meetingID == m.id && (rec.isRecording || rec.finishing) }
     /// Transcribing again or finding speakers: edits would be overwritten when it finishes.
@@ -733,6 +754,23 @@ struct MeetingDetail: View {
                 Text("Finding who's speaking on the other side…").font(.caption).foregroundStyle(.secondary)
             }
         }
+        if rec.checkingID == m.id {
+            HStack(spacing: 8) {
+                ProgressView().controlSize(.small)
+                Text("A second speech engine is listening again, to mark words worth checking…").font(.caption).foregroundStyle(.secondary)
+            }
+        } else if !live, !toCheck.isEmpty {
+            let spots = toCheck
+            HStack(spacing: 8) {
+                Image(systemName: "ear").foregroundStyle(.orange)
+                Text("\(spots.count) \(spots.count == 1 ? "line has a name or number" : "lines have names or numbers") worth checking, marked in orange. Hover over one to see why; click the line's time to listen.")
+                    .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                Button("Next") {
+                    let i = spots.firstIndex { $0.id == spot.at }.map { ($0 + 1) % spots.count } ?? 0
+                    spot.at = spots[i].id; spot.jump = spots[i].id
+                }.controlSize(.small)
+            }
+        }
         if rec.splittingID == m.id {
             HStack(spacing: 8) {
                 ProgressView().controlSize(.mini)
@@ -740,6 +778,9 @@ struct MeetingDetail: View {
             }
         }
         if !live && m.speakerKeys.count > 1 { SpeakerChips(m: m).disabled(busy).opacity(busy ? 0.5 : 1) }
+        if !live { CallNotesView(m: m) { t in
+            if let l = m.lines.min(by: { abs($0.t - t) < abs($1.t - t) }) { spot.at = l.id; spot.jump = l.id }
+        } }
         if busy { Text("Editing is paused until this finishes.").font(.caption2).foregroundStyle(.tertiary) }
         if rec.rerunID == m.id {
             HStack(spacing: 8) {
@@ -774,8 +815,22 @@ struct MeetingDetail: View {
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 10) {
                         ForEach(m.lines) { l in
+                            ForEach(marks(before: l)) { f in FlagRow(m: m, mark: f, editable: !live) }
                             HStack(alignment: .top, spacing: 10) {
-                                Text(clock(l.t)).font(.caption.monospacedDigit()).foregroundStyle(.tertiary).frame(width: 42, alignment: .leading).padding(.top, 2)
+                                if !live && player.canPlay(m.id) {
+                                    // Click the time to hear the line (both sides), again to stop.
+                                    Button(action: { player.toggle(m, l) }) {
+                                        HStack(spacing: 2) {
+                                            if player.playing == l.id { Image(systemName: "stop.fill").font(.system(size: 8)) }
+                                            Text(clock(l.t)).font(.caption.monospacedDigit())
+                                        }
+                                        .foregroundStyle(player.playing == l.id ? AnyShapeStyle(Brand.accent) : AnyShapeStyle(.tertiary))
+                                    }
+                                    .buttonStyle(.plain).frame(width: 42, alignment: .leading).padding(.top, 2)
+                                    .help("Listen to this line")
+                                } else {
+                                    Text(clock(l.t)).font(.caption.monospacedDigit()).foregroundStyle(.tertiary).frame(width: 42, alignment: .leading).padding(.top, 2)
+                                }
                                 if live || busy {
                                     Text(m.name(l.key)).font(.system(size: 12, weight: .bold))
                                         .foregroundStyle(speakerColor(l.key)).frame(width: 40, alignment: .leading).padding(.top, 1)
@@ -783,10 +838,14 @@ struct MeetingDetail: View {
                                     SpeakerMenu(m: m, line: l).frame(width: 86, alignment: .leading).padding(.top, 1)
                                 }
                                 // Grey with a trailing "…" while it is the quick live text.
-                                Text(l.draft == true && live ? l.text + " …" : l.text).font(.system(size: 13)).textSelection(.enabled)
+                                Text(l.draft == true && live ? AttributedString(l.text + " …") : Doubts.styled(l.text, l.doubts)).font(.system(size: 13)).textSelection(.enabled)
                                     .foregroundStyle(l.draft == true && live ? .secondary : .primary)
                                     .frame(maxWidth: .infinity, alignment: .leading)
+                                    .padding(.horizontal, spot.at == l.id ? 4 : 0)
+                                    .background(RoundedRectangle(cornerRadius: 4).fill(spot.at == l.id ? Color.orange.opacity(0.12) : .clear))
+                                    .help(Doubts.help(l.doubts) ?? "")
                                     .contextMenu {
+                                        if !live && player.canPlay(m.id) { Button(player.playing == l.id ? "Stop" : "Listen") { player.toggle(m, l) } }
                                         if !live && !busy {
                                             Button("Edit text…") { askEditLine(m, l) }
                                             Button("Delete line") { MeetingStore.shared.setText(m.id, line: l.id, "") }
@@ -795,6 +854,7 @@ struct MeetingDetail: View {
                             }
                             .id(l.id)
                         }
+                        ForEach((m.marks ?? []).filter { f in f.t > (m.lines.last?.t ?? 0) }) { f in FlagRow(m: m, mark: f, editable: !live) }
                         if live && rec.isRecording { TalkingRows(m: m, proxy: proxy) }
                         Color.clear.frame(height: 1).id("tail")
                     }
@@ -802,6 +862,9 @@ struct MeetingDetail: View {
                 }
                 .onChange(of: m.lines.map(\.text.count).reduce(0, +)) { _ in
                     if live { withAnimation { proxy.scrollTo("tail", anchor: .bottom) } }
+                }
+                .onChange(of: spot.jump) { id in
+                    if let id = id { withAnimation { proxy.scrollTo(id, anchor: .center) }; spot.jump = nil }
                 }
             }
         }
@@ -980,5 +1043,103 @@ struct CallSavedCard: View {
         .rotationEffect(.degrees(-1))
         .padding(12)
         .environment(\.colorScheme, .light)
+    }
+}
+
+/// The line "Next" jumped to in a transcript, and a scroll request.
+final class CheckSpot: ObservableObject {
+    @Published var at: UUID?
+    @Published var jump: UUID?
+}
+
+/// A flagged moment in a transcript, with its note. Right-click to add a note or remove it.
+struct FlagRow: View {
+    let m: Meeting
+    let mark: Meeting.Mark
+    let editable: Bool
+    var body: some View {
+        HStack(spacing: 8) {
+            Image(systemName: "flag.fill").font(.system(size: 10)).foregroundStyle(.orange)
+            Text("Flagged \(clock(mark.t))").font(.caption.weight(.semibold)).foregroundStyle(.orange)
+            if let n = mark.note { Text(n).font(.caption).foregroundStyle(.primary) }
+            else if editable { Text("right-click to add a note").font(.caption).foregroundStyle(.tertiary) }
+            Spacer()
+        }
+        .padding(.vertical, 3).padding(.horizontal, 8)
+        .background(RoundedRectangle(cornerRadius: 6).fill(Color.orange.opacity(0.08)))
+        .contextMenu {
+            if editable {
+                Button(mark.note == nil ? "Add a note…" : "Edit note…") {
+                    let a = NSAlert()
+                    a.messageText = "Note for the flag at \(clock(mark.t))"
+                    let field = NSTextField(frame: NSRect(x: 0, y: 0, width: 320, height: 24))
+                    field.stringValue = mark.note ?? ""
+                    field.placeholderString = "What mattered here"
+                    a.accessoryView = field
+                    a.addButton(withTitle: "Save"); a.addButton(withTitle: "Cancel")
+                    a.window.initialFirstResponder = field
+                    if a.runModal() == .alertFirstButtonReturn { MeetingStore.shared.setMarkNote(m.id, mark.id, field.stringValue) }
+                }
+                Button("Remove flag") { MeetingStore.shared.removeMark(m.id, mark.id) }
+            }
+        }
+    }
+}
+
+/// Notes your AI app saved from this call (decisions, commitments…), each with the words behind it.
+struct CallNotesView: View {
+    let m: Meeting
+    let show: (Double) -> Void
+    @ObservedObject var store = NotesStore.shared
+    @ObservedObject var ui = UIState.shared
+    var body: some View {
+        let notes = store.forCall(m.id)
+        if !notes.isEmpty {
+            DisclosureGroup(isExpanded: Binding(get: { ui.notesOpen }, set: { ui.notesOpen = $0 })) {
+                VStack(alignment: .leading, spacing: 8) {
+                    ForEach(notes) { n in row(n, replaced: store.replacedBy[n.id] != nil) }
+                }
+                .padding(.top, 6)
+            } label: {
+                Text("Notes from this call · \(notes.count)").font(.system(size: 12, weight: .semibold))
+            }
+            .padding(10)
+            .background(RoundedRectangle(cornerRadius: 8).fill(Color.primary.opacity(0.04)))
+        }
+    }
+
+    func row(_ n: CallNote, replaced: Bool) -> some View {
+        HStack(alignment: .top, spacing: 8) {
+            Text(n.kind.uppercased()).font(.system(size: 9, weight: .bold)).foregroundStyle(.white)
+                .padding(.horizontal, 5).padding(.vertical, 2)
+                .background(Capsule().fill(color(n.kind))).frame(width: 84, alignment: .leading)
+            VStack(alignment: .leading, spacing: 3) {
+                Text(n.text + (n.owner.map { " · \($0)" } ?? "") + (n.due.map { " · due \($0)" } ?? ""))
+                    .font(.system(size: 12)).strikethrough(replaced).foregroundStyle(replaced ? .secondary : .primary)
+                    .fixedSize(horizontal: false, vertical: true)
+                HStack(spacing: 4) {
+                    Text("“\(n.quote)”").font(.system(size: 11)).italic().foregroundStyle(.secondary).lineLimit(2)
+                    Button(action: { show(n.t) }) { Text("\(n.who), \(clock(n.t))").font(.system(size: 11, weight: .medium)).foregroundStyle(Brand.accent) }
+                        .buttonStyle(.plain).help("Show this in the transcript")
+                }
+                if replaced { Text("Replaced by a later note").font(.system(size: 10)).foregroundStyle(.tertiary) }
+            }
+            Spacer(minLength: 0)
+        }
+        .contextMenu {
+            Button("Copy") { copyToClipboard("\(n.kind.capitalized): \(n.text)\n“\(n.quote)” (\(n.who), \(clock(n.t)))") }
+            Button("Remove note") { store.remove(n) }
+        }
+        .help("Saved by \(n.by), \(n.created.formatted(date: .abbreviated, time: .shortened)). Right-click to copy or remove.")
+    }
+
+    func color(_ kind: String) -> Color {
+        switch kind {
+        case "decision": return Brand.accent
+        case "commitment": return Brand.you
+        case "action": return .orange
+        case "question": return .purple
+        default: return .gray
+        }
     }
 }

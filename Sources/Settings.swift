@@ -90,6 +90,10 @@ final class Settings: ObservableObject {
     @Published var findSpeakers: Bool { didSet { d.set(findSpeakers, forKey: "findSpeakers") } }
     /// Learn the voice of each person the user names, and suggest their name in later calls.
     @Published var recogniseVoices: Bool { didSet { d.set(recogniseVoices, forKey: "recogniseVoices") } }
+    /// After a call, a second speech engine listens again and marks the words it heard differently.
+    @Published var secondOpinion: Bool { didSet { d.set(secondOpinion, forKey: "secondOpinion") } }
+    /// After a call, transcribe it again from the saved audio for a cleaner final copy.
+    @Published var finalPass: Bool { didSet { d.set(finalPass, forKey: "finalPass") } }
     @Published var playSounds: Bool { didSet { d.set(playSounds, forKey: "playSounds") } }
     @Published var checkForUpdates: Bool { didSet { d.set(checkForUpdates, forKey: "checkForUpdates") } }
     @Published var saveHistory: Bool { didSet { d.set(saveHistory, forKey: "saveHistory") } }
@@ -103,7 +107,7 @@ final class Settings: ObservableObject {
         d.register(defaults: ["hotkeyMode": "modifier", "modKeyCode": 61,
                               "keyCode": kVK_Space, "modifiers": optionKey, "keyLabel": "Space",
                               "language": "en", "removeFillers": true, "aiPolish": true,
-                              "showOverlay": true, "micMode": "always", "showInDock": true, "offerCallRecording": true, "echoCancel": true, "showCallPill": true, "callAudioDays": 30, "findSpeakers": true, "recogniseVoices": true, "playSounds": true, "checkForUpdates": true, "saveHistory": true, "launchAtLogin": true])
+                              "showOverlay": true, "micMode": "always", "showInDock": true, "offerCallRecording": true, "echoCancel": true, "showCallPill": true, "callAudioDays": 30, "findSpeakers": true, "recogniseVoices": true, "secondOpinion": true, "finalPass": true, "playSounds": true, "checkForUpdates": true, "saveHistory": true, "launchAtLogin": true])
         hotkeyMode = d.string(forKey: "hotkeyMode") ?? "modifier"
         modKeyCode = d.integer(forKey: "modKeyCode")
         keyCode = UInt32(d.integer(forKey: "keyCode"))
@@ -130,6 +134,8 @@ final class Settings: ObservableObject {
         callAudioDays = d.integer(forKey: "callAudioDays")
         findSpeakers = d.bool(forKey: "findSpeakers")
         recogniseVoices = d.bool(forKey: "recogniseVoices")
+        secondOpinion = d.bool(forKey: "secondOpinion")
+        finalPass = d.bool(forKey: "finalPass")
         playSounds = d.bool(forKey: "playSounds")
         checkForUpdates = d.bool(forKey: "checkForUpdates")
         saveHistory = d.bool(forKey: "saveHistory")

@@ -13,6 +13,7 @@ struct MeetingLine: Codable, Identifiable, Hashable {
     var e: Double?       // when the line's last piece ended; set while a long turn grows live
     var draft: Bool?     // true while this is the quick live text, before the cleaner second pass
     var speaker: String? // "S1", "S2"… once the people on the other side are told apart
+    var doubts: [Doubt]? // words worth checking: the engine was unsure, or a second engine heard otherwise
     var last: Double { e ?? t }
     /// Who said it: a found speaker, or else "You" / "Them".
     var key: String { speaker ?? who }
@@ -30,6 +31,15 @@ struct Meeting: Codable, Identifiable, Hashable {
     var guesses: [String: String]? // speaker key → a name Chinwag guessed from the voice, not yet confirmed
     var rerun: Rerun?               // the latest "transcribe again", and what came of it
     var invited: [String]?          // other people on the calendar invite (not you), when known
+    var checked: Date?              // when a second speech engine went over the call (see SecondOpinion)
+    var marks: [Mark]?              // moments the user flagged during the call
+
+    /// A moment flagged during the call ("that's important"), with an optional note.
+    struct Mark: Codable, Hashable, Identifiable {
+        var id = UUID()
+        var t: Double          // seconds from the start of the call
+        var note: String?
+    }
 
     /// Invited people not already used as a name in this call, for quick picks when renaming.
     var unusedInvitees: [String] {
@@ -128,7 +138,22 @@ struct Meeting: Codable, Identifiable, Hashable {
         if let app = app { out += " · \(app)" }
         if let who = invited, !who.isEmpty { out += "\nInvited: " + who.joined(separator: ", ") }
         out += "\n\n"
-        for l in lines { out += "**\(name(l.key))** (\(clock(l.t))): \(l.text)\n\n" }
+        var flags = (marks ?? []).sorted { $0.t < $1.t }
+        for l in lines {
+            while let f = flags.first, f.t <= l.t { out += "> Flagged (\(clock(f.t)))\(f.note.map { ": " + $0 } ?? "")\n\n"; flags.removeFirst() }
+            out += "**\(name(l.key))** (\(clock(l.t))): \(l.text)\n\n"
+        }
+        for f in flags { out += "> Flagged (\(clock(f.t)))\(f.note.map { ": " + $0 } ?? "")\n\n" }
+        let notes = NotesStore.current.filter { $0.call == id }
+        if !notes.isEmpty {
+            let replaced = Notes.replaced(NotesStore.current)
+            out += "## Notes\n\n"
+            for n in notes {
+                out += "- **\(n.kind.capitalized)**: \(n.text)" + (n.owner.map { " (owner: \($0))" } ?? "") + (n.due.map { " (due: \($0))" } ?? "")
+                out += (replaced[n.id] != nil ? " *(replaced by a later note)*" : "") + "\n  > \"\(n.quote)\" (\(n.who), \(clock(n.t)))\n"
+            }
+            out += "\n"
+        }
         return out
     }
 }
@@ -226,10 +251,10 @@ final class MeetingStore: ObservableObject {
 
     /// The second pass over a whole turn is done: swap in its text (if it produced any) and mark the
     /// line as final.
-    func finalizeLine(_ id: UUID, _ lineID: UUID, text: String?) {
+    func finalizeLine(_ id: UUID, _ lineID: UUID, text: String?, doubts: [Doubt]? = nil) {
         update(id) { m in
             guard let i = m.lines.firstIndex(where: { $0.id == lineID }) else { return }
-            if let text = text { m.lines[i].text = text }
+            if let text = text { m.lines[i].text = text; m.lines[i].doubts = (doubts?.isEmpty ?? true) ? nil : doubts }
             m.lines[i].draft = nil
             let l = m.lines[i]
             if l.who == "You" {
@@ -291,8 +316,21 @@ final class MeetingStore: ObservableObject {
         let text = text.trimmingCharacters(in: .whitespacesAndNewlines)
         update(id) { m in
             guard let i = m.lines.firstIndex(where: { $0.id == lineID }) else { return }
-            if text.isEmpty { m.lines.remove(at: i) } else { m.lines[i].text = text }
+            if text.isEmpty { m.lines.remove(at: i) } else { m.lines[i].text = text; m.lines[i].doubts = nil }   // the user has checked it
         }
+    }
+
+    func addMark(_ id: UUID, at t: Double, note: String? = nil) {
+        update(id) { m in m.marks = (m.marks ?? []) + [Meeting.Mark(t: max(0, t), note: note)] }
+    }
+
+    func setMarkNote(_ id: UUID, _ mark: UUID, _ note: String?) {
+        let n = note?.trimmingCharacters(in: .whitespacesAndNewlines)
+        update(id) { m in if let i = m.marks?.firstIndex(where: { $0.id == mark }) { m.marks?[i].note = (n?.isEmpty ?? true) ? nil : n } }
+    }
+
+    func removeMark(_ id: UUID, _ mark: UUID) {
+        update(id) { m in m.marks?.removeAll { $0.id == mark }; if m.marks?.isEmpty == true { m.marks = nil } }
     }
 
     func clearDrafts(_ id: UUID) {
@@ -315,6 +353,11 @@ final class MeetingStore: ObservableObject {
     }
 
     func markdownURL(_ m: Meeting) -> URL { dir.appendingPathComponent(m.file) }
+
+    /// Writes a call's files again (its notes changed, so its Markdown copy did too).
+    func touchMarkdown(_ id: UUID) {
+        if let m = meetings.first(where: { $0.id == id }) { save(m) }
+    }
 
     /// Saves run one at a time, in order, on their own queue. A meeting changed several times
     /// before its save runs is written once, at its latest state.
@@ -637,6 +680,7 @@ final class MeetingRecorder: ObservableObject {
     static let shared = MeetingRecorder()
     @Published var isRecording = false
     @Published var finishing = false          // call ended; last pieces still being transcribed
+    @Published var checkingID: UUID?          // the call a second engine is going over
     @Published var systemAudioOK = true
     @Published private(set) var meetingID: UUID?
     /// The speech engine failed twice in a row during this call.
@@ -793,6 +837,14 @@ final class MeetingRecorder: ObservableObject {
         }
     }
 
+    /// Flags this moment of the call. The flag goes a few seconds back: people press it just
+    /// after hearing the thing that matters.
+    func flag(note: String? = nil) {
+        guard isRecording, let id = meetingID else { return }
+        MeetingStore.shared.addMark(id, at: Date().timeIntervalSince(startDate) - 5, note: note)
+        debugLog("call flagged")
+    }
+
     func stop() {
         guard isRecording else { return }
         isRecording = false
@@ -838,12 +890,17 @@ final class MeetingRecorder: ObservableObject {
                     self.finishing = false
                     if let id = id {
                         MeetingStore.shared.clearDrafts(id)
-                        let wrapUp = { if Settings.shared.callAudioDays == 0 { CallAudio.delete(id) } else { CallAudio.pack(id) } }
+                        let pack = { if Settings.shared.callAudioDays == 0 { CallAudio.delete(id) } else { CallAudio.pack(id) } }
+                        let wrapUp = { self.secondOpinion(id, then: pack) }
                         // Pieces were lost (engine failures or a stall): go through the saved audio
                         // again now, rather than leave a transcript with holes nobody notices.
-                        if (self.failedPieces > 0 || self.stalls > 0) && !CallAudio.files(id).isEmpty {
-                            debugLog("call had gaps (failed=\(self.failedPieces) stalls=\(self.stalls)), transcribing again")
-                            self.retranscribe(id, quiet: true, by: "after the call", then: wrapUp)
+                        // A final pass from the saved audio, one whole turn at a time, is more accurate than
+                        // the live text (measured on a real call: see tools/eval). Always when pieces were
+                        // lost; otherwise when the setting is on.
+                        let gaps = self.failedPieces > 0 || self.stalls > 0
+                        if (gaps || Settings.shared.finalPass) && !CallAudio.files(id).isEmpty {
+                            debugLog("call had gaps (failed=\(self.failedPieces) stalls=\(self.stalls)) or final pass on, transcribing again")
+                            self.retranscribe(id, quiet: true, by: gaps ? "Chinwag, after gaps in the call" : "Chinwag, for a cleaner final copy", then: pack)   // runs the second opinion itself
                         } else if Settings.shared.findSpeakers { self.findSpeakers(id, then: wrapUp) } else { wrapUp() }
                     }
                     self.onStateChange?()
@@ -870,7 +927,9 @@ final class MeetingRecorder: ObservableObject {
             // No vocabulary list here: on short call clips it pulls the engine towards those words
             // ("Cool" became a name on the list). The sounds-like corrections still apply below.
             let prompt = context
-            delegate.transcribe(Mic.wav(job.samples), prompt: prompt, attempt: 0, background: true) { raw in
+            delegate.transcribeReply(Mic.wav(job.samples), prompt: prompt, attempt: 0, background: true) { reply in
+                let raw = reply?.text
+                let unsure = Doubts.lowConfidence(reply?.words ?? [])
                 let rawText = (raw ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
                 DispatchQueue.main.async {
                     self.failStreak = raw == nil ? self.failStreak + 1 : 0
@@ -883,7 +942,7 @@ final class MeetingRecorder: ObservableObject {
                     else if !ok && !text.isEmpty { debugLog(String(format: "call piece filtered who=%@ t=%.0f secs=%.1f words=%d", job.who, job.t, seconds, tokens(text).count)) }
                     if ok { self.piecesSinceText = 0; self.lastTextAt = Date(); if self.stalled { self.stalled = false } }
                     else if !job.final { self.piecesSinceText += 1 }
-                    if job.final { self.finish(job, ok ? text : nil, in: id) }
+                    if job.final { self.finish(job, ok ? text : nil, doubts: unsure, in: id) }
                     else if ok { self.addDraft(job, text, seconds, in: id) }
                     next()
                 }
@@ -938,13 +997,51 @@ final class MeetingRecorder: ObservableObject {
     }
 
     /// The second pass over the whole turn replaces the live text.
-    private func finish(_ job: Job, _ text: String?, in id: UUID) {   // main thread
+    private func finish(_ job: Job, _ text: String?, doubts: [Doubt] = [], in id: UUID) {   // main thread
         let store = MeetingStore.shared
-        if let line = lineFor[job.turn] { store.finalizeLine(id, line, text: text) }
+        if let line = lineFor[job.turn] { store.finalizeLine(id, line, text: text, doubts: text == nil ? nil : doubts) }
         else if let text = text {
-            store.addLine(id, MeetingLine(t: max(0, job.t), who: job.who, text: text, e: job.t + Double(job.samples.count) / 16000))
+            store.addLine(id, MeetingLine(t: max(0, job.t), who: job.who, text: text, e: job.t + Double(job.samples.count) / 16000, doubts: doubts.isEmpty ? nil : doubts))
         }
         lineFor[job.turn] = nil
+    }
+
+    /// One turn of a saved call: a range into its side's audio.
+    struct Turn { var who: String; var t: Double; var lo: Int; var n: Int }
+
+    /// Cuts a saved call's audio into turns the same way as during the call (and for "transcribe
+    /// again"), with the speakers' sound taken out of the mic. Also returns each side's samples.
+    static func cutTurns(_ id: UUID, echo echoOn: Bool) -> ([Turn], [String: [Int16]]) {
+        let base = Date(timeIntervalSince1970: 0)
+        var jobs: [Turn] = []
+        var audio: [String: [Int16]] = [:]
+        let them = CallAudio.load(id, "Them")
+        for who in CallAudio.sides {
+            guard var samples = who == "Them" ? them : CallAudio.load(id, who) else { continue }
+            if who == "You", echoOn, let far = them { samples = EchoCanceller.clean(mic: samples, far: far) }
+            audio[who] = samples
+            let seg = Segmenter(floor: who == "You" ? 0.006 : 0.002)
+            seg.base = base
+            var voice = VoiceLevel()
+            var first: [UUID: (Date, Int)] = [:]   // a turn's first piece: when, how long
+            var kept = Set<UUID>()
+            seg.onPiece = { s, d, turn in
+                if who == "You" { guard voice.accept(s) else { return }; kept.insert(turn) }
+                if first[turn] == nil { first[turn] = (d, s.count) }
+            }
+            seg.onTurnEnd = { turn, d, _, whole in
+                if who == "You" { guard kept.remove(turn) != nil else { return } }
+                let n = whole.isEmpty ? (first[turn]?.1 ?? 0) : whole.count
+                first[turn] = nil
+                let t = d.timeIntervalSince(base)
+                if n > 0 { jobs.append(Turn(who: who, t: t, lo: max(0, Int(t * 16000 + 0.5)), n: n)) }
+            }
+            var i = 0
+            while i < samples.count { autoreleasepool { seg.feed(Array(samples[i..<min(i + 16000, samples.count)])) }; i += 16000 }
+            seg.flush()
+        }
+        jobs.sort { $0.t < $1.t }
+        return (jobs, audio)
     }
 
     /// Transcribes a finished call again from its saved audio and replaces its lines. Each side is cut
@@ -966,38 +1063,7 @@ final class MeetingRecorder: ObservableObject {
         let vocabList = Settings.shared.vocab
         let echoOn = Settings.shared.echoCancel
         DispatchQueue.global(qos: .userInitiated).async {
-            let base = Date(timeIntervalSince1970: 0)
-            // Each turn is kept as a range into its side's audio, not a copy of it.
-            struct Turn { var who: String; var t: Double; var lo: Int; var n: Int }
-            var jobs: [Turn] = []
-            var audio: [String: [Int16]] = [:]
-            let them = CallAudio.load(id, "Them")
-            for who in CallAudio.sides {
-                guard var samples = who == "Them" ? them : CallAudio.load(id, who) else { continue }
-                // Take the speakers' sound out of the mic, as during the call.
-                if who == "You", echoOn, let far = them { samples = EchoCanceller.clean(mic: samples, far: far) }
-                audio[who] = samples
-                let seg = Segmenter(floor: who == "You" ? 0.006 : 0.002)
-                seg.base = base
-                var voice = VoiceLevel()
-                var first: [UUID: (Date, Int)] = [:]   // a turn's first piece: when, how long
-                var kept = Set<UUID>()
-                seg.onPiece = { s, d, turn in
-                    if who == "You" { guard voice.accept(s) else { return }; kept.insert(turn) }
-                    if first[turn] == nil { first[turn] = (d, s.count) }
-                }
-                seg.onTurnEnd = { turn, d, _, whole in
-                    if who == "You" { guard kept.remove(turn) != nil else { return } }
-                    let n = whole.isEmpty ? (first[turn]?.1 ?? 0) : whole.count
-                    first[turn] = nil
-                    let t = d.timeIntervalSince(base)
-                    if n > 0 { jobs.append(Turn(who: who, t: t, lo: max(0, Int(t * 16000 + 0.5)), n: n)) }
-                }
-                var i = 0
-                while i < samples.count { autoreleasepool { seg.feed(Array(samples[i..<min(i + 16000, samples.count)])) }; i += 16000 }
-                seg.flush()
-            }
-            jobs.sort { $0.t < $1.t }
+            let (jobs, audio) = MeetingRecorder.cutTurns(id, echo: echoOn)
             var out = m
             out.lines = []
             var fails = 0
@@ -1008,10 +1074,13 @@ final class MeetingRecorder: ObservableObject {
                 let prompt = context   // no vocabulary list: see pump()
                 let done = DispatchSemaphore(value: 0)
                 var raw: String?
+                var unsure: [Doubt] = []
                 autoreleasepool {
                     let side = audio[job.who] ?? []
                     let clip = Array(side[min(job.lo, side.count)..<min(job.lo + job.n, side.count)])
-                    delegate.transcribe(Mic.wav(clip), prompt: prompt, attempt: 0, background: true) { raw = $0; done.signal() }
+                    delegate.transcribeReply(Mic.wav(clip), prompt: prompt, attempt: 0, background: true) { r in
+                        raw = r?.text; unsure = Doubts.lowConfidence(r?.words ?? []); done.signal()
+                    }
                 }
                 done.wait()
                 fails = raw == nil ? fails + 1 : 0
@@ -1020,7 +1089,7 @@ final class MeetingRecorder: ObservableObject {
                 let text = Cleanup.basic((raw ?? "").trimmingCharacters(in: .whitespacesAndNewlines), vocab: vocabList, removeFillers: false)
                 let echoOfContext = context.count > 0 && tokens(text).count >= 3 && context.lowercased().contains(text.lowercased().trimmingCharacters(in: .punctuationCharacters))
                 if MeetingRecorder.keep(text, seconds: seconds) && !echoOfContext {
-                    MeetingStore.insert(MeetingLine(t: job.t, who: job.who, text: text, e: job.t + seconds), into: &out)
+                    MeetingStore.insert(MeetingLine(t: job.t, who: job.who, text: text, e: job.t + seconds, doubts: unsure.isEmpty ? nil : unsure), into: &out)
                 }
                 let p = Double(n + 1) / Double(jobs.count)
                 DispatchQueue.main.async { self.rerunProgress = p }
@@ -1068,7 +1137,9 @@ final class MeetingRecorder: ObservableObject {
                     }
                 }
                 defer {
-                    if replaced && Settings.shared.findSpeakers { self.findSpeakers(id, then: then) } else { then?() }
+                    // The second engine goes over whichever transcript was kept.
+                    let check = { self.secondOpinion(id, then: then) }
+                    if replaced && Settings.shared.findSpeakers { self.findSpeakers(id, then: check) } else { check() }
                 }
                 debugLog("rerun \(id.uuidString.prefix(8)) turns=\(jobs.count) lines=\(out.lines.count) ok=\(ok)")
                 self.rerunID = nil

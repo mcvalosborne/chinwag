@@ -2,6 +2,7 @@
 # Builds build/Chinwag.dmg: the installer window with the app, an arrow and an Applications
 # shortcut. The app inside carries everything except the speech model (downloaded on first run):
 #   Contents/Helpers/whisper-server      whisper.cpp, built from source, no Homebrew needed
+#   Contents/Helpers/parakeet-cli        the second engine (Parakeet), same source; its model downloads when turned on
 #   Contents/Resources/speakers/         sherpa-onnx tool, library and both speaker models
 # Usage: ./dmg.sh [--notarize]   (needs cmake and create-dmg: brew install cmake create-dmg)
 set -e
@@ -15,14 +16,15 @@ command -v cmake >/dev/null || { echo "Install cmake: brew install cmake"; exit 
 command -v create-dmg >/dev/null || { echo "Install create-dmg: brew install create-dmg"; exit 1; }
 
 # 1. Speech engine: one binary, Metal shaders built in, only macOS libraries.
-if [ ! -x $CACHE/whisper-server-$WHISPER ]; then
+if [ ! -x $CACHE/whisper-server-$WHISPER ] || [ ! -x $CACHE/parakeet-cli-$WHISPER ]; then
   rm -rf $CACHE/whisper.cpp
   git clone -q --depth 1 --branch $WHISPER https://github.com/ggml-org/whisper.cpp $CACHE/whisper.cpp
   cmake -S $CACHE/whisper.cpp -B $CACHE/whisper.cpp/build -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=OFF \
     -DGGML_NATIVE=OFF -DGGML_METAL=ON -DGGML_METAL_EMBED_LIBRARY=ON -DGGML_OPENMP=OFF -DGGML_BLAS=ON \
     -DWHISPER_BUILD_TESTS=OFF -DCMAKE_OSX_DEPLOYMENT_TARGET=14.0 >/dev/null
-  cmake --build $CACHE/whisper.cpp/build -j 8 --target whisper-server >/dev/null
+  cmake --build $CACHE/whisper.cpp/build -j 8 --target whisper-server parakeet-cli >/dev/null
   cp $CACHE/whisper.cpp/build/bin/whisper-server $CACHE/whisper-server-$WHISPER
+  cp $CACHE/whisper.cpp/build/bin/parakeet-cli $CACHE/parakeet-cli-$WHISPER
 fi
 
 # 2. Speaker tools, checked against pinned hashes (same files as install.sh).
@@ -48,6 +50,7 @@ fi
 APP=build/Chinwag.app
 mkdir -p $APP/Contents/Helpers
 cp $CACHE/whisper-server-$WHISPER $APP/Contents/Helpers/whisper-server
+cp $CACHE/parakeet-cli-$WHISPER $APP/Contents/Helpers/parakeet-cli
 cp -R $SPK $APP/Contents/Resources/speakers
 
 # 4. Sign inside out, with the hardened runtime (needed for notarisation).
@@ -57,6 +60,7 @@ sign() { codesign --force --options runtime --timestamp --sign "$IDENTITY" "$@";
 sign $APP/Contents/Resources/speakers/lib/*.dylib
 sign $APP/Contents/Resources/speakers/bin/sherpa-onnx-offline-speaker-diarization
 sign $APP/Contents/Helpers/whisper-server
+sign $APP/Contents/Helpers/parakeet-cli
 sign --entitlements Chinwag.entitlements $APP
 codesign --verify --strict --deep $APP
 

@@ -2,9 +2,11 @@ import Foundation
 
 /// `Chinwag --mcp` runs a Model Context Protocol server on stdin/stdout, so an AI app you choose
 /// (Claude Desktop, Claude Code, Codex…) can read your call transcripts and dictation history.
-/// It reads files in ~/Library/Application Support/Chinwag and opens no network port. Its one action,
-/// retranscribe_call, asks the running app to transcribe a call again; the app keeps the old
-/// transcript as the previous version and only replaces it with one that's as good or better. A call that's still being recorded is readable too: the app saves it as lines arrive.
+/// It reads files in ~/Library/Application Support/Chinwag and opens no network port. It can do two
+/// things besides reading: retranscribe_call asks the running app to transcribe a call again (the app
+/// keeps the old transcript as the previous version and only replaces it with one that's as good or
+/// better), and save_note / remove_note add to notes.jsonl, checking each quote against the
+/// transcript (see Notes.swift). A call that's still being recorded is readable too: the app saves it as lines arrive.
 enum MCPServer {
     static let dir = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Application Support/Chinwag")
 
@@ -19,10 +21,16 @@ enum MCPServer {
             guard id != nil, !(id is NSNull) else { continue }   // a notification: no reply
             switch method {
             case "initialize":
+                client = ((params["clientInfo"] as? [String: Any])?["name"] as? String).map(clientName) ?? "your AI app"
                 reply(id, ["protocolVersion": (params["protocolVersion"] as? String) ?? "2025-06-18",
-                           "capabilities": ["tools": [:]],
+                           "capabilities": ["tools": [:], "prompts": [:]],
                            "serverInfo": serverInfo,
-                           "instructions": "Chinwag's call transcripts and dictation history, read from this Mac. Use get_call with no id for the latest or live call."])
+                           "instructions": "Chinwag's call transcripts and dictation history, read from this Mac. Use get_call with no id for the latest or live call. To remember decisions, commitments, actions and open questions from a call, use save_note with the exact words from the transcript as the quote; list_notes reads them back across calls."])
+            case "prompts/list": reply(id, ["prompts": prompts])
+            case "prompts/get":
+                let name = params["name"] as? String ?? ""
+                if let p = prompt(name, params["arguments"] as? [String: Any] ?? [:]) { reply(id, p) }
+                else { send(["jsonrpc": "2.0", "id": id!, "error": ["code": -32602, "message": "Unknown prompt \(name)"]]) }
             case "ping": reply(id, [:])
             case "tools/list": reply(id, ["tools": tools])
             case "tools/call":
@@ -51,6 +59,38 @@ enum MCPServer {
         return info
     }
 
+    /// Who is writing notes, from the AI app's name in the handshake.
+    static var client = "your AI app"
+    static func clientName(_ raw: String) -> String {
+        let l = raw.lowercased()
+        if l.contains("claude") { return "Claude" }
+        if l.contains("codex") { return "Codex" }
+        if l.contains("cursor") { return "Cursor" }
+        return raw
+    }
+
+    static let prompts: [[String: Any]] = [
+        ["name": "notes_from_call", "title": "Notes from a call",
+         "description": "Read a call and save its decisions, commitments, actions and open questions to Chinwag, each with the exact words that back it up.",
+         "arguments": [["name": "id", "description": "Call id (leave empty for the latest call)", "required": false]]],
+    ]
+
+    static func prompt(_ name: String, _ a: [String: Any]) -> [String: Any]? {
+        guard name == "notes_from_call" else { return nil }
+        let which = (a["id"] as? String).flatMap { $0.isEmpty ? nil : "the call with id \($0)" } ?? "my latest call"
+        let text = """
+        Read \(which) with Chinwag's get_call, and list_notes for that call so you don't repeat what's saved.
+        Then save the call's decisions, commitments (someone promised something), actions (a task with an owner), open questions and important facts with save_note, one note per item:
+        - text: one plain sentence. Owner and due date only if someone said them; never guess.
+        - quote: the exact words from the transcript that back it up, copied from one line (or two neighbouring lines of the same speaker). Chinwag refuses a note whose quote isn't in the transcript.
+        - Moments marked FLAGGED were flagged by me during the call: check those first.
+        - Words marked [check: …] may be misheard. Don't build a note on them alone; mention the doubt in the text if it matters.
+        - If a note updates one saved from an earlier call (a date or scope changed), pass its id as replaces.
+        Skip small talk. When done, show me the notes you saved in a short list.
+        """
+        return ["description": "Notes from a call", "messages": [["role": "user", "content": ["type": "text", "text": text]]]]
+    }
+
     static let tools: [[String: Any]] = [
         ["name": "list_calls",
          "description": "List recorded calls, newest first: id, title, date, length, speakers, how far the text reaches, any long stretches with no text, and whether it's still recording.",
@@ -71,6 +111,28 @@ enum MCPServer {
          "description": "Ask Chinwag to transcribe a finished call again from its saved audio, using its own speech engine on this Mac (no audio is sent to you). Use it when get_call or list_calls warns about a gap, or the user asks. Guardrails: the current transcript is saved as the previous version first, and the new one only replaces it if it covers at least as much of the call and keeps at least 90% of the words; otherwise the old one stays. It runs in the background, about a minute for every 6 minutes of call: check the result with get_call afterwards. Ask the user before using it.",
          "inputSchema": ["type": "object", "required": ["id"], "properties": [
             "id": ["type": "string", "description": "Call id from list_calls."]]]],
+        ["name": "save_note",
+         "description": "Save a decision, commitment, action, open question or fact from a call to Chinwag's notes, on this Mac, tied to the words that back it up. The quote must be the transcript's own words (from get_call); Chinwag checks it and refuses the note if it can't find it. Use replaces to update an older note (e.g. a date moved): the old one is kept, marked as replaced.",
+         "inputSchema": ["type": "object", "required": ["kind", "text", "quote"], "properties": [
+            "id": ["type": "string", "description": "Call id from list_calls. Omit for the latest call."],
+            "kind": ["type": "string", "enum": CallNote.kinds, "description": "decision, commitment, action, question or fact."],
+            "text": ["type": "string", "description": "The note, one plain sentence."],
+            "quote": ["type": "string", "description": "The exact words from the transcript that back it up (at least a few words)."],
+            "owner": ["type": "string", "description": "Who is responsible, only if said."],
+            "due": ["type": "string", "description": "When it's due, only if said."],
+            "replaces": ["type": "string", "description": "Id of an older note this one updates."]]]],
+        ["name": "list_notes",
+         "description": "Notes saved from calls (decisions, commitments, actions, open questions, facts), newest call first, each with its quote, speaker and time. Notes replaced by a newer one are left out unless include_replaced is true.",
+         "inputSchema": ["type": "object", "properties": [
+            "id": ["type": "string", "description": "Only notes from this call."],
+            "kind": ["type": "string", "enum": CallNote.kinds],
+            "query": ["type": "string", "description": "Only notes containing these words (text, quote, owner or call title)."],
+            "include_replaced": ["type": "boolean"],
+            "limit": ["type": "integer", "description": "Most notes (default 50)."]]]],
+        ["name": "remove_note",
+         "description": "Remove a note saved by mistake (it stays in the file's history). Ask the user first.",
+         "inputSchema": ["type": "object", "required": ["note_id"], "properties": [
+            "note_id": ["type": "string", "description": "The note's id, from list_notes."]]]],
         ["name": "recent_dictations",
          "description": "Recent dictation snippets (what was spoken and pasted), newest first.",
          "inputSchema": ["type": "object", "properties": [
@@ -104,8 +166,22 @@ enum MCPServer {
             if m.speakerKeys.contains(where: m.guessed) { out += "Names ending in ? are guesses (from the voice, or from a one-to-one invite).\n" }
             if let g = m.gapSummary { out += "Warning: \(g). The transcript may be missing those parts; retranscribe_call can fill them from the saved audio (ask the user first).\n" }
             if let r = m.rerunSummary { out += r + "\n" }
+            if lines.contains(where: { $0.doubts?.contains(where: \.important) == true }) {
+                out += "Lines marked [check: …] have a name or number the speech engines weren't sure of; treat those words as uncertain.\n"
+            }
+            if m.marks?.isEmpty == false { out += "Lines starting FLAGGED are moments the user marked as important during the call.\n" }
             out += "\n"
-            out += lines.isEmpty ? "(No lines yet.)" : lines.map { "[\(clock($0.t))] \(label(m, $0.key)): \($0.text)" }.joined(separator: "\n")
+            var flags = (m.marks ?? []).filter { f in lines.first.map { f.t >= $0.t - 60 } ?? true }.sorted { $0.t < $1.t }
+            var rows: [String] = []
+            for l in lines {
+                while let f = flags.first, f.t <= l.t { rows.append("[\(clock(f.t))] FLAGGED by the user\(f.note.map { ": " + $0 } ?? "")"); flags.removeFirst() }
+                let checks = (l.doubts ?? []).filter(\.important).map { d in
+                    "[check: \"\(d.said)\"" + (d.alt.map { $0.isEmpty ? "" : (d.hint == true ? ", maybe the name \"\($0)\"" : ", or \"\($0)\"") } ?? "") + "]"
+                }
+                rows.append("[\(clock(l.t))] \(label(m, l.key)): \(l.text)" + (checks.isEmpty ? "" : " " + checks.joined(separator: " ")))
+            }
+            rows += flags.map { f in "[\(clock(f.t))] FLAGGED by the user\(f.note.map { ": " + $0 } ?? "")" }
+            out += lines.isEmpty ? "(No lines yet.)" : rows.joined(separator: "\n")
             return out
         case "search":
             let words = ((a["query"] as? String) ?? "").lowercased().split(separator: " ").map(String.init)
@@ -134,6 +210,57 @@ enum MCPServer {
             do { try p.run(); p.waitUntilExit() } catch { return "Couldn't reach the Chinwag app: \(error.localizedDescription)" }
             let mins = max(1, Int((m.duration / 360).rounded(.up)))
             return "Asked Chinwag to transcribe \"\(m.title)\" again. It takes about \(mins) minute\(mins == 1 ? "" : "s"). The current transcript stays unless the new one is as good or better, and if it's replaced it's kept as the previous version. Check the result with get_call."
+        case "save_note":
+            let all = meetings()
+            guard let m = (a["id"] as? String).flatMap({ id in all.first { $0.id.uuidString.caseInsensitiveCompare(id) == .orderedSame } }) ?? (a["id"] == nil ? all.first : nil)
+            else { return "No call with that id. Use list_calls." }
+            guard let kind = (a["kind"] as? String)?.lowercased(), CallNote.kinds.contains(kind) else { return "kind must be one of: \(CallNote.kinds.joined(separator: ", "))." }
+            guard let text = (a["text"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines), !text.isEmpty,
+                  let quote = (a["quote"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines), !quote.isEmpty else { return "Give text and quote." }
+            let existing = Notes.all()
+            if let r = a["replaces"] as? String, !existing.contains(where: { $0.id == r }) { return "No note \(r) to replace. Use list_notes for ids." }
+            guard let found = Notes.find(quote, in: m) else {
+                return "Not saved: that quote isn't in the transcript of \"\(m.title)\". Copy the exact words from get_call (a few words from one line is enough)."
+            }
+            if let dup = existing.first(where: { $0.call == m.id && $0.kind == kind && abs($0.t - found.line.t) < 1 && $0.text.caseInsensitiveCompare(text) == .orderedSame }) {
+                return "Already saved as \(dup.id)."
+            }
+            func clean(_ v: Any?) -> String? { (v as? String).flatMap { let t = $0.trimmingCharacters(in: .whitespaces); return t.isEmpty ? nil : t } }
+            let n = CallNote(id: Notes.newID(), call: m.id, kind: kind, text: text, quote: found.words, t: found.line.t, who: m.name(found.line.key),
+                             owner: clean(a["owner"]), due: clean(a["due"]), replaces: clean(a["replaces"]), created: Date(), by: client)
+            do { try Notes.append(n) } catch { return "Couldn't save the note: \(error.localizedDescription)" }
+            return "Saved \(n.id): \(kind) at \(clock(n.t)) (\(n.who))" + (found.exact ? "." : ", matched to the closest words in the transcript: \"\(found.words)\".")
+        case "list_notes":
+            var notes = Notes.all()
+            let replaced = Notes.replaced(notes)
+            let calls = Dictionary(meetings().map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
+            if let raw = a["id"] as? String, let id = UUID(uuidString: raw) { notes = notes.filter { $0.call == id } }
+            if let k = (a["kind"] as? String)?.lowercased() { notes = notes.filter { $0.kind == k } }
+            if (a["include_replaced"] as? Bool) != true { notes = notes.filter { replaced[$0.id] == nil } }
+            let words = ((a["query"] as? String) ?? "").lowercased().split(separator: " ").map(String.init)
+            if !words.isEmpty {
+                notes = notes.filter { n in
+                    let hay = [n.text, n.quote, n.owner ?? "", n.who, calls[n.call]?.title ?? ""].joined(separator: " ").lowercased()
+                    return words.allSatisfy { hay.contains($0) }
+                }
+            }
+            notes.sort { (calls[$0.call]?.start ?? .distantPast, -$0.t) > (calls[$1.call]?.start ?? .distantPast, -$1.t) }
+            notes = Array(notes.prefix(int(a["limit"]) ?? 50))
+            if notes.isEmpty { return "No notes found." }
+            return notes.map { n in
+                let call = calls[n.call].map { "\"\($0.title)\" \(date($0.start))" } ?? "a deleted call"
+                var s = "- \(n.id) [\(n.kind)] \(n.text)"
+                if let o = n.owner { s += " (owner: \(o))" }
+                if let d = n.due { s += " (due: \(d))" }
+                if let r = replaced[n.id] { s += " (REPLACED by \(r))" }
+                if let old = n.replaces { s += " (updates \(old))" }
+                return s + "\n  \"\(n.quote)\": \(n.who) at \(clock(n.t)) in \(call), call id \(n.call.uuidString)"
+            }.joined(separator: "\n")
+        case "remove_note":
+            guard let raw = a["note_id"] as? String, let n = Notes.all().first(where: { $0.id == raw }) else { return "No note with that id. Use list_notes." }
+            var gone = n; gone.removed = true; gone.created = Date()
+            do { try Notes.append(gone) } catch { return "Couldn't remove it: \(error.localizedDescription)" }
+            return "Removed \(n.id)."
         case "recent_dictations":
             let words = ((a["query"] as? String) ?? "").lowercased().split(separator: " ").map(String.init)
             let found = snippets().filter { s in words.allSatisfy { s.text.lowercased().contains($0) } }.prefix(int(a["limit"]) ?? 20)

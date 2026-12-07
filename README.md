@@ -13,14 +13,18 @@ Free dictation and call notes for Mac. Everything runs on your Mac: no account, 
 
 <p align="center"><img src="docs/call-notes.gif" width="640" alt="A call starting prompt, a Call saved receipt, then a transcript labelled by speaker"></p>
 
+- **A cleaner copy after the call.** When a call ends, Chinwag goes through the saved audio again, one whole turn at a time. On a real one-hour call this got more everyday words right than the live text, with the same names. The live version is kept as the previous version.
+- **Double-check names and numbers.** Optionally, a second speech engine ([NVIDIA Parakeet](https://huggingface.co/nvidia/parakeet-tdt-0.6b-v3), also on your Mac) listens to the call again. Where it hears a name or number differently, the word is marked in orange so you know where to listen; click a line's time to hear it. The two engines make different mistakes: on our test call Whisper got the names right and Parakeet the everyday words, so where they disagree is where the errors are. Run-on lines also get Parakeet's punctuation, without changing a word.
+- **Flag a moment.** Press the flag on the call strip when something matters. It shows in the transcript, and your AI app sees it.
 - **History, vocabulary and clean-up.** Every snippet is kept on your Mac to search and copy. Teach it names it mishears. Filler words come out, and on macOS 26 with Apple Intelligence an optional tidy-up pass runs on Apple's on-device model.
 
 ## Privacy
 
 - Speech is turned into text by [whisper.cpp](https://github.com/ggml-org/whisper.cpp) running Whisper large-v3-turbo on your Mac's GPU.
+- The optional second engine is NVIDIA Parakeet TDT 0.6B v3, run by whisper.cpp's `parakeet-cli` on your Mac (a 670 MB download when you turn it on).
 - Speakers are told apart by [sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx), also on your Mac.
 - Chinwag makes three kinds of network request, and none of them send anything about you:
-  - the speech model download (574 MB), once, on first launch;
+  - the speech model download (574 MB), once, on first launch, and the second engine's (670 MB) if you turn it on;
   - an update check once a day, which asks GitHub for the latest version number (turn it off in Settings);
   - the update itself, only when you click Update. It's installed only if its checksum matches, it's signed by the same developer, and macOS accepts it as notarised.
 - The sidebar shows a running count of bytes uploaded. It stays at 0.
@@ -46,7 +50,9 @@ claude mcp add --scope user chinwag -- /Applications/Chinwag.app/Contents/MacOS/
 
 **Cursor and other apps** that run local MCP servers: Settings → Connect an AI copies the config. The command is `Chinwag.app/Contents/MacOS/Chinwag` with the argument `--mcp`.
 
-It gives the AI five tools: `list_calls`, `get_call`, `search` and `recent_dictations` read your calls and dictations, and `retranscribe_call` asks Chinwag to transcribe a call again from its saved audio. That one keeps the old transcript unless the new one covers at least as much of the call and keeps 90% of the words, and a replaced transcript is kept as the previous version (Restore previous version on the call screen). It reads files on your Mac and opens no network port. Chinwag itself still uploads nothing, but the AI app sends whatever it reads to its own servers, so only connect one you're happy to share transcripts with. ChatGPT's chat and Grok Bot run connectors on their own computers, so they can't start it. Settings → Connect an AI has a prompt that points Grok Bot (or any AI app that can read files on your Mac) at the transcript files, and for ChatGPT you can copy a transcript from the call. Full guide: [connect Chinwag to Claude, ChatGPT, Codex, Cursor and Grok](https://chinwag.uk/blog/connect-chinwag-to-ai).
+It gives the AI these tools: `list_calls`, `get_call`, `search` and `recent_dictations` read your calls and dictations, and `retranscribe_call` asks Chinwag to transcribe a call again from its saved audio. That one keeps the old transcript unless the new one covers at least as much of the call and keeps 90% of the words, and a replaced transcript is kept as the previous version (Restore previous version on the call screen). In `get_call`, words the engines weren't sure of are marked `[check: …]` and flagged moments say `FLAGGED`.
+
+**Notes from calls.** Ask your AI app for "notes from my last call" (in Claude Desktop, the `notes_from_call` prompt). It saves decisions, commitments, actions and open questions with `save_note`, each with the exact words from the transcript as its quote. Chinwag checks the quote is really in the call and refuses the note if not, so every note points at what was said, by whom, and when. A note can replace an older one (a date moved) and the old one is kept, so "what did we agree, and did it change?" has an answer: `list_notes` reads them back across calls. Notes show on the call screen and in its Markdown file, and live in `notes.jsonl`, a plain file that's only ever added to. It reads files on your Mac and opens no network port. Chinwag itself still uploads nothing, but the AI app sends whatever it reads to its own servers, so only connect one you're happy to share transcripts with. ChatGPT's chat and Grok Bot run connectors on their own computers, so they can't start it. Settings → Connect an AI has a prompt that points Grok Bot (or any AI app that can read files on your Mac) at the transcript files, and for ChatGPT you can copy a transcript from the call. Full guide: [connect Chinwag to Claude, ChatGPT, Codex, Cursor and Grok](https://chinwag.uk/blog/connect-chinwag-to-ai).
 
 ## Build from source
 

@@ -152,6 +152,7 @@ final class UIState: ObservableObject {
     static let shared = UIState()
     @Published var tab: Tab = .home
     @Published var search = ""
+    @Published var notesOpen = true      // the "Notes from this call" section, open or folded
     @Published var engineReady = false
     @Published var modelProgress: Double?   // first-run download of the speech model, 0–1
     @Published var modelFailed = false
@@ -768,6 +769,11 @@ struct SettingsPane: View {
                                                           : "Needs the speaker tools. Run install.sh again to download them (about 70 MB).") {
                         Toggle("", isOn: $s.findSpeakers).appSwitch()
                     }
+                    SettingRow(title: "Final pass after each call",
+                               detail: "When a call ends, Chinwag goes through the saved audio again, one whole turn at a time, for a cleaner copy than the live text. The live version is kept as the previous version.") {
+                        Toggle("", isOn: $s.finalPass).appSwitch()
+                    }
+                    SecondOpinionRow()
                     SettingRow(title: "Recognise voices",
                                detail: "When you name someone, Chinwag learns their voice and suggests their name in later calls (shown with a ?). Voiceprints stay on this Mac. \(People.shared.all.filter { $0.voice != nil }.count) voices learned.") {
                         HStack(spacing: 8) {
@@ -1003,5 +1009,27 @@ struct SettingRow<Control: View>: View {
             control.labelsHidden()
         }
         .padding(.horizontal, 14).padding(.vertical, 11)
+    }
+}
+
+/// Settings row: a second speech engine double-checks each call and marks words it heard differently.
+struct SecondOpinionRow: View {
+    @ObservedObject var s = Settings.shared
+    @ObservedObject var dl = SecondModelDownload.shared
+    var detail: String {
+        if !SecondOpinion.hasTool { return "Needs whisper.cpp's parakeet-cli, which comes with Chinwag's installer (or brew install whisper-cpp)." }
+        if let p = dl.progress { return "Downloading the second engine… \(Int(p * 100))%" }
+        if dl.failed { return "The download didn't finish. Check your connection and try again." }
+        let base = "After a call, a second speech engine (NVIDIA Parakeet) listens again, on this Mac. Where it hears a name or number differently, the word is marked so you know where to listen. Run-on lines get its punctuation. No words are changed."
+        return SecondOpinion.hasModel ? base : base + " Downloads the engine once (670 MB)."
+    }
+    var body: some View {
+        SettingRow(title: "Double-check names and numbers", detail: detail) {
+            if SecondOpinion.hasTool && !SecondOpinion.hasModel && dl.progress == nil {
+                Button("Download") { dl.start() }.controlSize(.small)
+            } else {
+                Toggle("", isOn: $s.secondOpinion).appSwitch().disabled(!SecondOpinion.available)
+            }
+        }
     }
 }
