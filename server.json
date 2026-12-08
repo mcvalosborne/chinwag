@@ -1,0 +1,20 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+  "name": "io.github.mcvalosborne/chinwag",
+  "title": "Chinwag",
+  "description": "Read your Chinwag call transcripts and dictations on your Mac, and save notes from calls.",
+  "version": "0.10.0",
+  "websiteUrl": "https://chinwag.uk",
+  "repository": {
+    "url": "https://github.com/mcvalosborne/chinwag",
+    "source": "github"
+  },
+  "packages": [
+    {
+      "registryType": "mcpb",
+      "identifier": "https://github.com/mcvalosborne/chinwag/releases/download/v0.10.0/Chinwag.mcpb",
+      "fileSha256": "021e9c57c28d7dda5f8d797901b5299a122886a99da0e4573d208090f41e5960",
+      "transport": { "type": "stdio" }
+    }
+  ]
+}
