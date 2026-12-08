@@ -583,6 +583,7 @@ struct RecordButton: View {
 
 struct MeetingsView: View {
     @ObservedObject var store = MeetingStore.shared
+    @ObservedObject var settings = Settings.shared
     @ObservedObject var rec = MeetingRecorder.shared
     @ObservedObject var ui = UIState.shared
 
@@ -614,6 +615,19 @@ struct MeetingsView: View {
                 .frame(maxWidth: .infinity).padding(.top, 60)
                 Spacer()
             } else {
+                let unnamed = store.meetings.filter { $0.end != nil && CallNaming.source($0) == .app }.count
+                if unnamed > 0 && !settings.nameCallsFromCalendar {
+                    HStack(spacing: 8) {
+                        Image(systemName: "calendar").foregroundStyle(Brand.accent)
+                        Text("\(unnamed) \(unnamed == 1 ? "call has" : "calls have") only the app's name. Chinwag can name them after the event in your calendar at the time.")
+                            .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                        Button("Use my calendar") { CallNaming.enableCalendar() }.controlSize(.small)
+                            .buttonStyle(.borderedProminent).tint(Brand.accent)
+                    }
+                    .padding(.horizontal, 12).padding(.vertical, 8)
+                    .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(Brand.accent.opacity(0.10)))
+                    .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).stroke(Brand.accent.opacity(0.45), lineWidth: 1))
+                }
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 8) {
                         ForEach(store.meetings) { m in MeetingRow(m: m, live: rec.isRecording && rec.meetingID == m.id) }
@@ -686,7 +700,7 @@ struct MeetingDetail: View {
     var body: some View {
         HStack(spacing: 10) {
             IconButton(icon: "chevron.left", help: "All calls") { ui.meetingID = nil }
-            TextField("Title", text: Binding(get: { m.title }, set: { v in MeetingStore.shared.update(m.id) { $0.title = v } }))
+            TextField("Title", text: Binding(get: { m.title }, set: { v in MeetingStore.shared.update(m.id) { $0.title = v; $0.titleBy = CallNaming.Source.you.rawValue } }))
                 .textFieldStyle(.plain).font(Brand.serif(24))
             Spacer()
             if live { RecordButton() }
@@ -748,6 +762,7 @@ struct MeetingDetail: View {
                 }
             }
         }
+        if !live && !busy && CallNaming.source(m) == .app { NameCallBar(m: m) }
         if rec.speakersID == m.id {
             HStack(spacing: 8) {
                 ProgressView().controlSize(.small)
@@ -1143,3 +1158,48 @@ struct CallNotesView: View {
         }
     }
 }
+
+/// Asks who an unnamed call was with: one click on a likely name, a typed title, or the calendar.
+struct NameCallBar: View {
+    let m: Meeting
+    @ObservedObject var settings = Settings.shared
+    @StateObject private var box = TypedText()
+
+    /// Names the call after this person, and the one voice on the other side too when it has no name yet.
+    func pick(_ name: String) {
+        let others = m.speakerKeys.filter { $0 != "You" }
+        if others.count == 1, m.names?[others[0]] == nil { MeetingStore.shared.rename(m.id, others[0], to: name) }
+        MeetingStore.shared.update(m.id) { $0.title = CallNaming.titleWith([name], app: m.app); $0.titleBy = CallNaming.Source.you.rawValue }
+    }
+
+    var body: some View {
+        let picks = CallNaming.suggestions(m)
+        HStack(spacing: 8) {
+            Image(systemName: "person.crop.circle.badge.questionmark").foregroundStyle(Brand.accent)
+            Text(picks.isEmpty ? "Who was this call with?" : "Was this call with").font(.caption).foregroundStyle(.secondary)
+            ForEach(picks, id: \.self) { n in Button(n) { pick(n) }.controlSize(.small) }
+            TextField(picks.isEmpty ? "Name or title" : "someone else?", text: $box.text)
+                .textFieldStyle(.roundedBorder).controlSize(.small).frame(maxWidth: 160)
+                .onSubmit {
+                    let t = box.text.trimmingCharacters(in: .whitespaces)
+                    guard !t.isEmpty else { return }
+                    // One or two words reads as a person; longer is a title.
+                    if t.split(separator: " ").count <= 2 { pick(t) } else { MeetingStore.shared.update(m.id) { $0.title = t; $0.titleBy = CallNaming.Source.you.rawValue } }
+                    box.text = ""
+                }
+            if !settings.nameCallsFromCalendar {
+                Button("Use my calendar") { CallNaming.enableCalendar() }.controlSize(.small)
+                    .buttonStyle(.borderedProminent).tint(Brand.accent)
+                    .help("Name calls after the calendar event at the time, including past calls. Reads your calendars on this Mac.")
+            }
+            Spacer()
+            IconButton(icon: "xmark", help: "Keep this title") { MeetingStore.shared.update(m.id) { $0.titleBy = CallNaming.Source.you.rawValue } }
+        }
+        .padding(.horizontal, 12).padding(.vertical, 8)
+        .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(Brand.accent.opacity(0.10)))
+        .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).stroke(Brand.accent.opacity(0.45), lineWidth: 1))
+    }
+}
+
+/// Text being typed in a view (no @State: this builds without Swift macros).
+final class TypedText: ObservableObject { @Published var text = "" }

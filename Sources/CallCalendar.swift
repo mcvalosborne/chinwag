@@ -9,6 +9,17 @@ enum CallCalendar {
     static let store = EKEventStore()
     static var authorized: Bool { EKEventStore.authorizationStatus(for: .event) == .fullAccess }
 
+    /// The Mac's Calendar has a Google or Outlook/Exchange account, where most work meetings live
+    /// (iCloud and "On My Mac" calendars usually don't hold them). They reach Chinwag through
+    /// System Settings → Internet Accounts.
+    static var hasOnlineAccount: Bool {
+        store.calendars(for: .event).contains { c in
+            let t = c.source.title.lowercased()
+            return c.source.sourceType == .exchange || t.contains("google") || t.contains("gmail") || t.contains("outlook") || t.contains("office")
+        }
+    }
+    static let accountsURL = URL(string: "x-apple.systempreferences:com.apple.Internet-Accounts-Settings.extension")!
+
     static func requestAccess(_ done: @escaping (Bool) -> Void) {
         store.requestFullAccessToEvents { ok, _ in DispatchQueue.main.async { done(ok) } }
     }

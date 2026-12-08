@@ -86,7 +86,8 @@ enum MCPServer {
         - Moments marked FLAGGED were flagged by me during the call: check those first.
         - Words marked [check: …] may be misheard. Don't build a note on them alone; mention the doubt in the text if it matters.
         - If a note updates one saved from an earlier call (a date or scope changed), pass its id as replaces.
-        Skip small talk. When done, show me the notes you saved in a short list.
+        Skip small talk. If the call has no real title yet, name it with rename_call (who it was with and what it was about).
+        When done, show me the notes you saved in a short list.
         """
         return ["description": "Notes from a call", "messages": [["role": "user", "content": ["type": "text", "text": text]]]]
     }
@@ -111,6 +112,11 @@ enum MCPServer {
          "description": "Ask Chinwag to transcribe a finished call again from its saved audio, using its own speech engine on this Mac (no audio is sent to you). Use it when get_call or list_calls warns about a gap, or the user asks. Guardrails: the current transcript is saved as the previous version first, and the new one only replaces it if it covers at least as much of the call and keeps at least 90% of the words; otherwise the old one stays. It runs in the background, about a minute for every 6 minutes of call: check the result with get_call afterwards. Ask the user before using it.",
          "inputSchema": ["type": "object", "required": ["id"], "properties": [
             "id": ["type": "string", "description": "Call id from list_calls."]]]],
+        ["name": "rename_call",
+         "description": "Give a call a title. Use it when a call has only its app's name (\"Google Meet call\", \"Zoom call\"; list_calls and get_call say so): say who it was with and what it was about, under 60 characters, e.g. \"Sam (Acme): Q3 pricing\". Don't replace a title the user typed unless they ask.",
+         "inputSchema": ["type": "object", "required": ["id", "title"], "properties": [
+            "id": ["type": "string", "description": "Call id from list_calls."],
+            "title": ["type": "string", "description": "The new title."]]]],
         ["name": "save_note",
          "description": "Save a decision, commitment, action, open question or fact from a call to Chinwag's notes, on this Mac, tied to the words that back it up. The quote must be the transcript's own words (from get_call); Chinwag checks it and refuses the note if it can't find it. Use replaces to update an older note (e.g. a date moved): the old one is kept, marked as replaced.",
          "inputSchema": ["type": "object", "required": ["kind", "text", "quote"], "properties": [
@@ -151,7 +157,7 @@ enum MCPServer {
             }.prefix(int(a["limit"]) ?? 20)
             if found.isEmpty { return "No calls found." }
             return found.map { m in
-                "- \(m.title) · \(date(m.start)) · \(clock(m.duration))\(m.end == nil ? " · RECORDING NOW" : "")\n  id: \(m.id.uuidString)\n  speakers: \(m.speakerKeys.map { label(m, $0) }.joined(separator: ", ")) · \(m.words) words · text up to \(clock(m.lines.map(\.last).max() ?? 0))" + (m.gapSummary.map { "\n  WARNING: \($0); the transcript may be incomplete" } ?? "")
+                "- \(m.title)\(CallNaming.source(m) == .app ? " (no real title yet)" : "") · \(date(m.start)) · \(clock(m.duration))\(m.end == nil ? " · RECORDING NOW" : "")\n  id: \(m.id.uuidString)\n  speakers: \(m.speakerKeys.map { label(m, $0) }.joined(separator: ", ")) · \(m.words) words · text up to \(clock(m.lines.map(\.last).max() ?? 0))" + (m.gapSummary.map { "\n  WARNING: \($0); the transcript may be incomplete" } ?? "")
             }.joined(separator: "\n")
         case "get_call":
             let all = meetings()
@@ -163,6 +169,7 @@ enum MCPServer {
             if let app = m.app { out += " · \(app)" }
             out += m.end == nil ? " · still recording, the latest lines may be rough drafts\n" : "\n"
             if let who = m.invited, !who.isEmpty { out += "Invited (from the calendar): \(who.joined(separator: ", "))\n" }
+            if CallNaming.source(m) == .app { out += "This call has no real title yet. Once you know who it was with and what it was about, name it with rename_call.\n" }
             if m.speakerKeys.contains(where: m.guessed) { out += "Names ending in ? are guesses (from the voice, or from a one-to-one invite).\n" }
             if let g = m.gapSummary { out += "Warning: \(g). The transcript may be missing those parts; retranscribe_call can fill them from the saved audio (ask the user first).\n" }
             if let r = m.rerunSummary { out += r + "\n" }
@@ -210,6 +217,15 @@ enum MCPServer {
             do { try p.run(); p.waitUntilExit() } catch { return "Couldn't reach the Chinwag app: \(error.localizedDescription)" }
             let mins = max(1, Int((m.duration / 360).rounded(.up)))
             return "Asked Chinwag to transcribe \"\(m.title)\" again. It takes about \(mins) minute\(mins == 1 ? "" : "s"). The current transcript stays unless the new one is as good or better, and if it's replaced it's kept as the previous version. Check the result with get_call."
+        case "rename_call":
+            guard let raw = a["id"] as? String, let m = meetings().first(where: { $0.id.uuidString.caseInsensitiveCompare(raw) == .orderedSame }) else { return "No call with that id. Use list_calls." }
+            guard let title = (a["title"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines), !title.isEmpty else { return "Give a title." }
+            var c = URLComponents(); c.scheme = "chinwag"; c.host = "rename"
+            c.queryItems = [URLQueryItem(name: "id", value: m.id.uuidString), URLQueryItem(name: "title", value: title)]
+            guard let url = c.url else { return nil }
+            let p = Process(); p.executableURL = URL(fileURLWithPath: "/usr/bin/open"); p.arguments = ["-g", url.absoluteString]
+            do { try p.run(); p.waitUntilExit() } catch { return "Couldn't reach the Chinwag app: \(error.localizedDescription)" }
+            return "Renamed \"\(m.title)\" to \"\(title)\"" + (CallNaming.source(m) == .you ? ". Its old title was one the user typed." : ".")
         case "save_note":
             let all = meetings()
             guard let m = (a["id"] as? String).flatMap({ id in all.first { $0.id.uuidString.caseInsensitiveCompare(id) == .orderedSame } }) ?? (a["id"] == nil ? all.first : nil)

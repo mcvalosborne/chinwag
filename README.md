@@ -9,7 +9,7 @@ Free dictation and call notes for Mac. Everything runs on your Mac: no account, 
 <p align="center"><img src="docs/dictation.gif" width="640" alt="Dictating into a note: a recording bar appears, then the words are pasted in with the um taken out"></p>
 
 - **Dictation.** Hold Right ⌥ (or any key you pick), talk, let go. The text appears wherever your cursor is. Tap instead of holding to talk hands-free.
-- **Call notes.** Record a Zoom, Meet, Teams, FaceTime, Slack, Discord or WhatsApp call. You get a transcript that says who said what: **You** from your microphone, the others from your Mac's sound, told apart as Speaker 1, Speaker 2 and so on. Rename them once and it sticks. Optionally, calls are named after the calendar event happening at the time (read on your Mac).
+- **Call notes.** Record a Zoom, Meet, Teams, FaceTime, Slack, Discord or WhatsApp call. You get a transcript that says who said what: **You** from your microphone, the others from your Mac's sound, told apart as Speaker 1, Speaker 2 and so on. Rename them once and it sticks. Calls name themselves: after the calendar event at the time (your Mac's calendars, including Google or Outlook added in Internet Accounts, past calls too), or after the people on the other side once they have names. An unnamed call suggests who it was with, from greetings like "Hi Sam", and your AI app can name calls too.
 
 <p align="center"><img src="docs/call-notes.gif" width="640" alt="A call starting prompt, a Call saved receipt, then a transcript labelled by speaker"></p>
 

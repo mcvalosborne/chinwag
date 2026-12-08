@@ -1,3 +1,4 @@
+import EventKit
 // Chinwag — local push-to-talk dictation for macOS.
 // Hold the hotkey to talk (release to paste), or tap it to start and tap again to stop.
 // Audio is transcribed by a local whisper.cpp server (model kept warm in memory), cleaned up,
@@ -124,6 +125,15 @@ final class App: NSObject, NSApplicationDelegate {
 
     func applicationDidFinishLaunching(_ n: Notification) {
         let args = CommandLine.arguments
+        // Dry run: what call naming would do for every call, without changing anything.
+        if args.contains("--naming") {
+            MeetingStore.shared.readOnly = true
+            for m in MeetingStore.shared.meetings {
+                let cal = CallCalendar.match(at: m.start, app: m.app)?.title ?? "-"
+                print("\(m.start.formatted(date: .abbreviated, time: .shortened))\t\(CallNaming.source(m).rawValue)\t\(m.title)\tcalendar: \(cal)\tpicks: \(CallNaming.suggestions(m).joined(separator: ", "))")
+            }
+            exit(0)
+        }
         if args.contains("--list-mics") { for m in Mic.inputDevices() { print("\(m.name)\t\(m.uid)") }; exit(0) }
         if args.contains("--list-audio") { print(CallDetector.appsUsingMic().joined(separator: "\n")); exit(0) }
         if let i = args.firstIndex(of: "--snapshot"), i + 1 < args.count { snapshot(to: args[i + 1]); return }
@@ -144,6 +154,10 @@ final class App: NSObject, NSApplicationDelegate {
            !CallAudio.files(id).isEmpty {
             DispatchQueue.main.asyncAfter(deadline: .now() + 5) { debugLog("cut-off call, transcribing again"); MeetingRecorder.shared.retranscribe(id, quiet: true, by: "Chinwag, after it quit mid-call") }
         }
+        // Calls finished before calendar naming was on, or before their speakers had names.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 3) { CallNaming.applyAll() }
+        // A calendar account added later (Google through Internet Accounts) names past calls then.
+        NotificationCenter.default.addObserver(forName: .EKEventStoreChanged, object: CallCalendar.store, queue: .main) { _ in CallNaming.applyAll() }
         pingTimer = Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { [weak self] _ in self?.pingServer() }
         HotKey.shared.onDown = { [weak self] slot in slot == 0 ? self?.keyDown() : self?.handsFreeDown() }
         HotKey.shared.onUp = { [weak self] slot in if slot == 0 { self?.keyUp() } else { self?.handsFreePressed = false } }
@@ -378,6 +392,13 @@ final class App: NSObject, NSApplicationDelegate {
                let id = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems?.first(where: { $0.name == "id" })?.value.flatMap(UUID.init) {
                 debugLog("retranscribe asked by AI app \(id.uuidString.prefix(8))")
                 MeetingRecorder.shared.retranscribe(id, quiet: true, by: "your AI app")
+            } else if url.scheme == "chinwag", url.host == "rename",
+                      let q = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems,
+                      let id = q.first(where: { $0.name == "id" })?.value.flatMap(UUID.init),
+                      let title = q.first(where: { $0.name == "title" })?.value?.trimmingCharacters(in: .whitespacesAndNewlines), !title.isEmpty {
+                // chinwag://rename?id=<call id>&title=<title>, from the connector's rename_call.
+                debugLog("call \(id.uuidString.prefix(8)) named by AI app")
+                MeetingStore.shared.update(id) { $0.title = String(title.prefix(120)); $0.titleBy = CallNaming.Source.ai.rawValue }
             } else {
                 ChipIn.shared.handle(url)
             }

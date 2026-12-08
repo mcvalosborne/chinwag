@@ -33,6 +33,7 @@ struct Meeting: Codable, Identifiable, Hashable {
     var invited: [String]?          // other people on the calendar invite (not you), when known
     var checked: Date?              // when a second speech engine went over the call (see SecondOpinion)
     var marks: [Mark]?              // moments the user flagged during the call
+    var titleBy: String?            // where the title came from: app, names, calendar, ai, you (see CallNaming)
 
     /// A moment flagged during the call ("that's important"), with an optional note.
     struct Mark: Codable, Hashable, Identifiable {
@@ -295,6 +296,7 @@ final class MeetingStore: ObservableObject {
                 m.names = n.isEmpty ? nil : n
             }
         }
+        CallNaming.apply(id)
     }
 
     /// Says a single line was said by someone else.
@@ -766,9 +768,10 @@ final class MeetingRecorder: ObservableObject {
         let now = Date()
         let stamp = DateFormatter(); stamp.dateFormat = "yyyy-MM-dd HH.mm.ss"
         let cal = CallCalendar.match(at: now, app: app)
-        let title = cal?.title ?? app.map { "\($0) call" } ?? "Call"
+        let title = cal?.title ?? CallNaming.defaultTitle(app: app)
         let safe = String(title.map { "/:\\".contains($0) ? "-" : $0 }.prefix(80))
         var m = Meeting(start: now, title: title, app: app, file: "\(stamp.string(from: now)) \(safe).md")
+        m.titleBy = (cal == nil ? CallNaming.Source.app : .calendar).rawValue
         if let who = cal?.invited, !who.isEmpty { m.invited = who; m.guessFromInvite() }
         MeetingStore.shared.add(m)
         meetingID = m.id
@@ -890,7 +893,10 @@ final class MeetingRecorder: ObservableObject {
                     self.finishing = false
                     if let id = id {
                         MeetingStore.shared.clearDrafts(id)
-                        let pack = { if Settings.shared.callAudioDays == 0 { CallAudio.delete(id) } else { CallAudio.pack(id) } }
+                        let pack = {
+                            if Settings.shared.callAudioDays == 0 { CallAudio.delete(id) } else { CallAudio.pack(id) }
+                            CallNaming.apply(id)
+                        }
                         let wrapUp = { self.secondOpinion(id, then: pack) }
                         // Pieces were lost (engine failures or a stall): go through the saved audio
                         // again now, rather than leave a transcript with holes nobody notices.

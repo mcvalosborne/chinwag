@@ -285,6 +285,7 @@ struct HomeView: View {
             VStack(alignment: .leading, spacing: 22) {
                 PageHeader(title: "Dictate anywhere", subtitle: "Talk into any text box. It never leaves this Mac.")
                 if !ui.axTrusted { PermissionBanner() }
+                SetupNudges()
                 hero
                 HStack(spacing: 12) {
                     StatCard(value: "\(st.today.words)", label: "Words today", icon: "text.word.spacing")
@@ -733,19 +734,9 @@ struct SettingsPane: View {
                         Toggle("", isOn: $s.offerCallRecording).appSwitch()
                     }
                     SettingRow(title: "Name calls from your calendar",
-                               detail: "Calls are named after the calendar event happening at the time, such as \"Weekly sync\" instead of \"Google Meet call\". The people invited are offered as names for the speakers, and on a one-to-one call the other person is named for you. Reads your calendars on this Mac; asks for access the first time.") {
+                               detail: "Calls are named after the calendar event happening at the time, such as \"Weekly sync\" instead of \"Google Meet call\", past calls included. The people invited are offered as names for the speakers, and on a one-to-one call the other person is named for you. Reads your calendars on this Mac; asks for access the first time.") {
                         Toggle("", isOn: Binding(get: { s.nameCallsFromCalendar }, set: { on in
-                            guard on else { s.nameCallsFromCalendar = false; return }
-                            if CallCalendar.authorized { s.nameCallsFromCalendar = true; return }
-                            CallCalendar.requestAccess { ok in
-                                s.nameCallsFromCalendar = ok
-                                if !ok {
-                                    let a = NSAlert(); a.messageText = "Chinwag can't see your calendars"
-                                    a.informativeText = "Allow it in System Settings → Privacy & Security → Calendars, then turn this on again."
-                                    a.addButton(withTitle: "Open Settings"); a.addButton(withTitle: "Cancel")
-                                    if a.runModal() == .alertFirstButtonReturn, let u = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Calendars") { NSWorkspace.shared.open(u) }
-                                }
-                            }
+                            if on { CallNaming.enableCalendar() } else { s.nameCallsFromCalendar = false }
                         })).appSwitch()
                     }
                     SettingRow(title: "Floating call strip",
@@ -1026,10 +1017,70 @@ struct SecondOpinionRow: View {
     var body: some View {
         SettingRow(title: "Double-check names and numbers", detail: detail) {
             if SecondOpinion.hasTool && !SecondOpinion.hasModel && dl.progress == nil {
-                Button("Download") { dl.start() }.controlSize(.small)
+                Button("Download") { dl.start() }.controlSize(.small).buttonStyle(.borderedProminent).tint(Brand.accent)
             } else {
                 Toggle("", isOn: $s.secondOpinion).appSwitch().disabled(!SecondOpinion.available)
             }
         }
     }
+}
+
+/// Home card: features worth one click to set up, until each is done or dismissed.
+struct SetupNudges: View {
+    @ObservedObject var s = Settings.shared
+    @ObservedObject var store = MeetingStore.shared
+    @ObservedObject var dl = SecondModelDownload.shared
+    @ObservedObject var seen = Dismissed.shared
+
+    struct Nudge: Identifiable { let id: String, icon: String, title: String, detail: String, button: String, act: () -> Void }
+
+    var nudges: [Nudge] {
+        var out: [Nudge] = []
+        let unnamed = store.meetings.filter { $0.end != nil && CallNaming.source($0) == .app }.count
+        if !s.nameCallsFromCalendar && !store.meetings.isEmpty {
+            out.append(Nudge(id: "calendar", icon: "calendar", title: "Name calls from your calendar",
+                             detail: (unnamed > 0 ? "\(unnamed) \(unnamed == 1 ? "call is" : "calls are") called after the app. " : "") + "Chinwag can use the event on your calendar at the time, past calls included.",
+                             button: "Use my calendar") { CallNaming.enableCalendar() })
+        } else if s.nameCallsFromCalendar && CallCalendar.authorized && !CallCalendar.hasOnlineAccount {
+            out.append(Nudge(id: "account", icon: "person.crop.circle.badge.plus", title: "Add your Google or Outlook calendar",
+                             detail: "The Mac's Calendar app has none yet, so Chinwag can't see your meetings. Add your account in Internet Accounts and turn on Calendars.",
+                             button: "Open Internet Accounts") { NSWorkspace.shared.open(CallCalendar.accountsURL) })
+        }
+        if SecondOpinion.hasTool && !SecondOpinion.hasModel {
+            out.append(Nudge(id: "second", icon: "ear", title: "Double-check names and numbers",
+                             detail: dl.progress.map { "Downloading… \(Int($0 * 100))%" } ?? "A second speech engine listens to each call again and marks the names and numbers worth checking. One download, 670 MB.",
+                             button: "Download") { dl.start() })
+        }
+        return out.filter { !seen.ids.contains($0.id) }
+    }
+
+    var body: some View {
+        if !nudges.isEmpty {
+            VStack(alignment: .leading, spacing: 10) {
+                Text("Worth setting up").font(.headline)
+                ForEach(nudges) { n in
+                    HStack(spacing: 12) {
+                        Image(systemName: n.icon).font(.title3).foregroundStyle(Brand.accent).frame(width: 26)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(n.title).font(.callout.weight(.semibold))
+                            Text(n.detail).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                        }
+                        Spacer()
+                        Button(n.button, action: n.act).buttonStyle(.borderedProminent).tint(Brand.accent).disabled(n.id == "second" && dl.progress != nil)
+                        IconButton(icon: "xmark", help: "Not now") { seen.add(n.id) }
+                    }
+                }
+            }
+            .padding(14)
+            .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(Brand.accent.opacity(0.10)))
+            .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).stroke(Brand.accent.opacity(0.45), lineWidth: 1))
+        }
+    }
+}
+
+/// Setup cards the user closed.
+final class Dismissed: ObservableObject {
+    static let shared = Dismissed()
+    @Published private(set) var ids = Set(UserDefaults.standard.stringArray(forKey: "dismissedNudges") ?? [])
+    func add(_ id: String) { ids.insert(id); UserDefaults.standard.set(Array(ids), forKey: "dismissedNudges") }
 }

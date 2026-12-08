@@ -23,7 +23,8 @@
     { "name": "retranscribe_call", "description": "Ask Chinwag to transcribe a call again from its saved audio; keeps the old transcript unless the new one is as good or better." },
     { "name": "save_note", "description": "Save a decision, commitment, action, open question or fact from a call, tied to the exact words that back it up. Chinwag refuses a note whose quote isn't in the transcript." },
     { "name": "list_notes", "description": "Notes saved from your calls, with the quote, speaker and time behind each." },
-    { "name": "remove_note", "description": "Remove a note saved by mistake." }
+    { "name": "remove_note", "description": "Remove a note saved by mistake." },
+    { "name": "rename_call", "description": "Give a call a title that says who it was with and what it was about." }
   ],
   "prompts": [
     { "name": "notes_from_call", "description": "Read a call and save its decisions, commitments, actions and open questions, each with the words behind it.", "arguments": ["id"],
