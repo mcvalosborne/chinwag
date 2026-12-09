@@ -682,6 +682,11 @@ struct MeetingDetail: View {
     var live: Bool { rec.meetingID == m.id && (rec.isRecording || rec.finishing) }
     /// Transcribing again or finding speakers: edits would be overwritten when it finishes.
     var busy: Bool { rec.rerunID == m.id || rec.speakersID == m.id }
+    /// The saved audio can be gone through again to tell the people on the other side apart.
+    var canFindSpeakers: Bool {
+        !live && rec.rerunID == nil && rec.speakersID == nil && rec.splittingID == nil && !rec.isRecording && !rec.finishing && Speakers.available
+            && !CallAudio.files(m.id).isEmpty && m.lines.contains(where: { $0.who == "Them" })
+    }
 
     func askFindSpeakers() {
         let a = NSAlert()
@@ -711,10 +716,6 @@ struct MeetingDetail: View {
             }
             IconButton(icon: "folder", help: "Show the files in Finder") {
                 NSWorkspace.shared.activateFileViewerSelecting([MeetingStore.shared.markdownURL(m)] + CallAudio.files(m.id))
-            }
-            if !live && rec.rerunID == nil && rec.speakersID == nil && rec.splittingID == nil && !rec.isRecording && !rec.finishing && Speakers.available
-                && !CallAudio.files(m.id).isEmpty && m.lines.contains(where: { $0.who == "Them" }) {
-                IconButton(icon: "person.2", help: "Find the speakers on the other side again") { askFindSpeakers() }
             }
             if !live && rec.rerunID == nil && rec.speakersID == nil && rec.splittingID == nil && !rec.isRecording && !rec.finishing && !CallAudio.files(m.id).isEmpty {
                 IconButton(icon: "arrow.clockwise", help: "Transcribe again from the saved audio") {
@@ -792,7 +793,20 @@ struct MeetingDetail: View {
                 Text("Splitting lines where two people talk without a pause…").font(.caption2).foregroundStyle(.secondary)
             }
         }
-        if !live && m.speakerKeys.count > 1 { SpeakerChips(m: m).disabled(busy).opacity(busy ? 0.5 : 1) }
+        if !live && (m.speakerKeys.count > 1 || canFindSpeakers) {
+            HStack(spacing: 8) {
+                if m.speakerKeys.count > 1 { SpeakerChips(m: m).disabled(busy).opacity(busy ? 0.5 : 1).fixedSize(horizontal: false, vertical: true) }
+                if canFindSpeakers {
+                    // Named, next to the speakers, so it's found where it's needed: one "Them" for
+                    // a group call means the voices haven't been told apart yet.
+                    Button { askFindSpeakers() } label: { Label("Find speakers", systemImage: "person.2") }
+                        .buttonStyle(.bordered).controlSize(.small)
+                        .tint(m.speakerKeys.filter { $0 != "You" }.count <= 1 ? Brand.accent : nil)
+                        .help("Go through the saved audio again to tell the people on the other side apart")
+                }
+                Spacer(minLength: 0)
+            }
+        }
         if !live { CallNotesView(m: m) { t in
             if let l = m.lines.min(by: { abs($0.t - t) < abs($1.t - t) }) { spot.at = l.id; spot.jump = l.id }
         } }
