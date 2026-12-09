@@ -1,3 +1,4 @@
+import Accelerate
 import AVFoundation
 import Foundation
 
@@ -50,16 +51,59 @@ final class EchoCanceller {
     /// comes after its reference. 50 ms tested best (measured echo was 38 ms behind).
     static let lead = 800                        // 50 ms
 
-    /// Whole files, already lined up in time (as the call's saved audio is). For re-transcribing.
-    static func clean(mic: [Int16], far: [Int16]) -> [Int16] {
+    /// How far behind the computer audio its echo reaches the mic, in samples, measured from the
+    /// audio itself. It isn't always the 38 ms the live canceller allows for: on a MacBook's
+    /// speakers in a Teams call it was 300 ms (and drifted to 313 ms over the hour), past what the
+    /// canceller can model, so it took almost nothing out. Correlates the two sides at 4 kHz over
+    /// up to five 15-second stretches where the computer was loud, lags 0 to 800 ms, and takes the
+    /// median of the stretches with a clear peak. Nil when no stretch has one (no echo to remove).
+    static func delay(mic: [Int16], far: [Int16]) -> Int? {
+        let d = 4, maxLag = 3200, win = 60_000              // at 4 kHz: 800 ms, 15 s
+        func down(_ x: [Int16]) -> [Float] {
+            var out = [Float](repeating: 0, count: x.count / d)
+            x.withUnsafeBufferPointer { p in for i in 0..<out.count { var s = 0; for k in 0..<d { s += Int(p[i * d + k]) }; out[i] = Float(s) } }
+            return out
+        }
+        let m = down(mic), f = down(far)
+        let n = min(m.count - maxLag, f.count)
+        guard n >= 16_000 else { return nil }                // under 4 s
+        let w = min(win, n)
+        // Candidate stretches, loudest computer audio first.
+        var starts: [(Int, Float)] = []
+        var s = 0
+        while s + w <= n {
+            var e: Float = 0; vDSP_svesq(Array(f[s..<s + w]), 1, &e, vDSP_Length(w))
+            starts.append((s, e)); s += max(w / 2, 4000)
+        }
+        var lags: [Int] = []
+        for (s, e) in starts.sorted(by: { $0.1 > $1.1 }).prefix(5) where e > 0 {
+            let a = Array(m[s..<s + w + maxLag]), b = Array(f[s..<s + w])
+            var c = [Float](repeating: 0, count: maxLag)
+            vDSP_conv(a, 1, b, 1, &c, 1, vDSP_Length(maxLag), vDSP_Length(w))
+            var mag = c.map(abs)
+            var peak: Float = 0, at: vDSP_Length = 0
+            vDSP_maxvi(mag, 1, &peak, &at, vDSP_Length(maxLag))
+            mag.sort()
+            let typical = mag[maxLag / 2]
+            if typical > 0, peak / typical > 6 { lags.append(Int(at) * d) }
+        }
+        guard !lags.isEmpty else { return nil }
+        return lags.sorted()[lags.count / 2]
+    }
+
+    /// Whole files, already lined up in time (as the call's saved audio is). For re-transcribing
+    /// and playback. The reference is shifted so the echo lands where the canceller was tuned
+    /// (88 ms after it: 38 ms echo plus the 50 ms lead), using the measured delay when there is one.
+    static func clean(mic: [Int16], far: [Int16], lag: Int? = nil) -> [Int16] {
         let ec = EchoCanceller()
+        let offset = (lag ?? delay(mic: mic, far: far)).map { 1408 - $0 } ?? lead
         var out = [Int16](); out.reserveCapacity(mic.count)
         let silent = [Int16](repeating: 0, count: frame)
         var i = 0
         while i + frame <= mic.count {
             let m = Array(mic[i..<i + frame])
-            let a = i + lead
-            let f = a + frame <= far.count ? Array(far[a..<a + frame]) : silent
+            let a = i + offset
+            let f = a >= 0 && a + frame <= far.count ? Array(far[a..<a + frame]) : silent
             out += ec.process(mic: m, far: f)
             i += frame
         }

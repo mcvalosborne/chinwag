@@ -187,32 +187,83 @@ enum Doubts {
     }
 }
 
-/// Plays a line's stretch of a saved call, both sides together.
+/// Plays a line's stretch of a saved call. The mic file keeps the microphone as captured, so on
+/// laptop speakers it also holds the other side, a moment late: played with the other side's own
+/// file that sounds like an echo. So the mic is cleaned with the echo canceller first (started a
+/// few seconds early so it has settled by the line), and the side that isn't talking is played
+/// quieter: still there when people talk over each other, but not doubling the speaker.
 final class LinePlayer: ObservableObject {
     static let shared = LinePlayer()
     @Published var playing: UUID?   // the line being played
-    private var players: [AVAudioPlayer] = []
+    private var player: AVAudioPlayer?
     private var stopTimer: Timer?
+    private var asked: UUID?        // the latest line asked for, so a slow load can't play a stale one
+
+    static let settle = 4.0         // seconds of audio the echo canceller hears before the line
+    static let otherSide: Float = 0.2
 
     func canPlay(_ id: UUID) -> Bool { CallAudio.files(id).contains { $0.pathExtension == "m4a" } }
 
     func toggle(_ m: Meeting, _ l: MeetingLine) {
         if playing == l.id { stop(); return }
         stop()
-        let urls = CallAudio.sides.map { CallAudio.url(m.id, $0, "m4a") }.filter { FileManager.default.fileExists(atPath: $0.path) }
-        players = urls.compactMap { try? AVAudioPlayer(contentsOf: $0) }
-        guard let first = players.first else { return }
-        let from = max(0, l.t - 0.4), to = l.last + 0.8
-        let at = first.deviceCurrentTime + 0.1
-        for p in players { p.currentTime = from; p.prepareToPlay(); p.play(atTime: at) }
+        asked = l.id
         playing = l.id
-        stopTimer = Timer.scheduledTimer(withTimeInterval: to - from + 0.1, repeats: false) { [weak self] _ in self?.stop() }
+        let id = m.id, line = l.id, talking = l.who
+        let from = max(0, l.t - 0.4), to = l.last + 0.8
+        DispatchQueue.global(qos: .userInitiated).async {
+            let mix = LinePlayer.mix(id, from: from, to: to, talking: talking)
+            DispatchQueue.main.async {
+                guard self.asked == line else { return }
+                guard !mix.isEmpty, let p = try? AVAudioPlayer(data: Mic.wav(mix)) else { self.stop(); return }
+                self.player = p
+                p.prepareToPlay(); p.play()
+                self.stopTimer = Timer.scheduledTimer(withTimeInterval: Double(mix.count) / 16000 + 0.1, repeats: false) { [weak self] _ in self?.stop() }
+            }
+        }
+    }
+
+    /// Both sides from `from` to `to`, 16 kHz, the mic with the echo taken out.
+    static func mix(_ id: UUID, from: Double, to: Double, talking: String) -> [Int16] {
+        let w0 = max(0, from - settle)
+        let lead = Double(EchoCanceller.lead) / 16000
+        let far = CallAudio.load(id, "Them", ranges: [(w0, to + lead)], limit: .infinity) ?? []
+        var mic = CallAudio.load(id, "You", ranges: [(w0, to)], limit: .infinity) ?? []
+        if !mic.isEmpty && !far.isEmpty { mic = EchoCanceller.clean(mic: mic, far: far, lag: lag(id, near: from)) }
+        let skip = Int((from - w0) * 16000), n = Int((to - from) * 16000)
+        func cut(_ s: [Int16]) -> ArraySlice<Int16> { s.count > skip ? s[skip..<min(s.count, skip + n)] : [] }
+        let you = cut(mic), them = cut(far.count > skip + n ? Array(far[0..<(skip + n)]) : far)
+        let gYou: Float = talking == "Them" ? otherSide : 1, gThem: Float = talking == "mic" ? 0 : talking == "You" ? otherSide : 1
+        let count = max(you.count, them.count)
+        var out = [Int16](repeating: 0, count: count)
+        for i in 0..<count {
+            var v: Float = 0
+            if i < you.count { v += Float(you[you.startIndex + i]) * gYou }
+            if i < them.count { v += Float(them[them.startIndex + i]) * gThem }
+            out[i] = Int16(max(-32768, min(32767, v)))
+        }
+        return out
+    }
+
+    /// The call's echo delay, measured once from a minute around the first line played. A clip is
+    /// often too short, or too quiet on the computer side, to measure on its own.
+    private static var lags: [UUID: Int?] = [:]
+    private static let lagLock = NSLock()
+    static func lag(_ id: UUID, near t: Double) -> Int? {
+        lagLock.lock(); if let l = lags[id] { lagLock.unlock(); return l }; lagLock.unlock()
+        let a = max(0, t - 30), b = t + 30
+        guard let far = CallAudio.load(id, "Them", ranges: [(a, b + 1)], limit: .infinity),
+              let mic = CallAudio.load(id, "You", ranges: [(a, b)], limit: .infinity) else { return nil }
+        let l = EchoCanceller.delay(mic: mic, far: far)
+        debugLog("playback echo delay \(l.map { "\($0 / 16) ms" } ?? "none")")
+        lagLock.lock(); lags[id] = .some(l); lagLock.unlock()
+        return l
     }
 
     func stop() {
         stopTimer?.invalidate(); stopTimer = nil
-        for p in players { p.stop() }
-        players = []
+        player?.stop(); player = nil
+        asked = nil
         playing = nil
     }
 }

@@ -134,6 +134,12 @@ final class App: NSObject, NSApplicationDelegate {
             }
             exit(0)
         }
+        // Test hook: `--line-mix <meeting id> <from s> <to s> <You|Them|mic> <out.wav>` writes what
+        // clicking a line's time plays ("mic": the cleaned microphone alone).
+        if let i = args.firstIndex(of: "--line-mix"), i + 5 < args.count, let id = UUID(uuidString: args[i + 1]),
+           let a = Double(args[i + 2]), let b = Double(args[i + 3]) {
+            try? Mic.wav(LinePlayer.mix(id, from: a, to: b, talking: args[i + 4])).write(to: URL(fileURLWithPath: args[i + 5])); exit(0)
+        }
         if args.contains("--list-mics") { for m in Mic.inputDevices() { print("\(m.name)\t\(m.uid)") }; exit(0) }
         if args.contains("--list-audio") { print(CallDetector.appsUsingMic().joined(separator: "\n")); exit(0) }
         if let i = args.firstIndex(of: "--snapshot"), i + 1 < args.count { snapshot(to: args[i + 1]); return }

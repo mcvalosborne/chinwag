@@ -779,12 +779,15 @@ struct MeetingDetail: View {
             let spots = toCheck
             HStack(spacing: 8) {
                 Image(systemName: "ear").foregroundStyle(.orange)
-                Text("\(spots.count) \(spots.count == 1 ? "line has a name or number" : "lines have names or numbers") worth checking, marked in orange. Hover over one to see why; click the line's time to listen.")
+                Text("\(spots.count) \(spots.count == 1 ? "line has a name or number" : "lines have names or numbers") worth checking, marked in orange. Hover over one to see why, click its time to listen, and fix it with the pencil.")
                     .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 Button("Next") {
                     let i = spots.firstIndex { $0.id == spot.at }.map { ($0 + 1) % spots.count } ?? 0
                     spot.at = spots[i].id; spot.jump = spots[i].id
                 }.controlSize(.small)
+                if !busy, let l = spots.first(where: { $0.id == spot.at }) {
+                    Button("Fix this line…") { askEditLine(m, l) }.controlSize(.small).buttonStyle(.borderedProminent).tint(Brand.accent)
+                }
             }
         }
         if rec.splittingID == m.id {
@@ -880,7 +883,17 @@ struct MeetingDetail: View {
                                             Button("Delete line") { MeetingStore.shared.setText(m.id, line: l.id, "") }
                                         }
                                     }
+                                // Right-clicking selectable text shows the system's menu, so editing
+                                // also has a pencil, shown on the line under the pointer.
+                                if !live && !busy {
+                                    Button { askEditLine(m, l) } label: { Image(systemName: "pencil").font(.system(size: 12)) }
+                                        .buttonStyle(.plain).foregroundStyle(spot.at == l.id ? AnyShapeStyle(Brand.accent) : AnyShapeStyle(.secondary))
+                                        .help("Fix this line").padding(.top, 2)
+                                        .opacity(spot.hover == l.id || spot.at == l.id ? 1 : 0)
+                                }
                             }
+                            .contentShape(Rectangle())
+                            .onHover { h in if h { spot.hover = l.id } else if spot.hover == l.id { spot.hover = nil } }
                             .id(l.id)
                         }
                         ForEach((m.marks ?? []).filter { f in f.t > (m.lines.last?.t ?? 0) }) { f in FlagRow(m: m, mark: f, editable: !live) }
@@ -1079,6 +1092,7 @@ struct CallSavedCard: View {
 final class CheckSpot: ObservableObject {
     @Published var at: UUID?
     @Published var jump: UUID?
+    @Published var hover: UUID?    // the line under the pointer, which shows its pencil
 }
 
 /// A flagged moment in a transcript, with its note. Right-click to add a note or remove it.
