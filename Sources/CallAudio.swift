@@ -49,8 +49,9 @@ enum CallAudio {
     }
 
     /// WAV → AAC for both sides. Runs off the main thread.
-    static func pack(_ id: UUID) {
+    static func pack(_ id: UUID, then: (() -> Void)? = nil) {
         DispatchQueue.global(qos: .utility).async {
+            defer { then?() }
             for w in sides {
                 let wav = url(id, w, "wav"), m4a = url(id, w, "m4a")
                 guard FileManager.default.fileExists(atPath: wav.path) else { continue }

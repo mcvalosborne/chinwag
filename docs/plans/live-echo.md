@@ -84,3 +84,35 @@ BuiltInSpeakerDevice Teams`).
 
 About a day: half a day for steps 1–3, half a day for the test hook and the eval runs. Step 1 can
 ship on its own first, to start collecting delays.
+
+## Progress (9 Dec 2026)
+
+Built steps 1–4. Step 1 is always on. Steps 2–3 sit behind the `liveEchoTracking` default, off
+until turned on (`defaults write uk.chinwag.Chinwag liveEchoTracking -bool true`).
+
+Changes from the plan, from testing:
+
+- Delays differ by app as well as device. The same MacBook speakers gave about 150 ms in
+  Google Meet and WhatsApp, and 310 ms in Teams. Delays are remembered for each device and app,
+  with the device alone as a fallback.
+- Peaks at 700 ms or more were false on real calls, so they're ignored. Five post-call stretches
+  need two that agree, and the value is the one most stretches agree on (within 10 ms), not the
+  median.
+- Live readings overlap (15 s every 5 s), so a stray stretch showed up 3–4 times in a row and
+  briefly switched the delay to 49 or 793 ms. Now the first lock needs 3 readings that agree; a
+  move after that needs 7 of the last 12 (a minute).
+
+`--live-echo-test` results (echo left in the mic on the other side's lines, against the raw mic;
+your voice alone):
+
+| Call | Echo delay | Fixed 50 ms | Tracking | Your voice |
+|---|---|---|---|---|
+| Teams, 58 min | 300–315 ms | −0.4 dB | **−15.0 dB** (worst quarter −10.8) | −0.3 dB both |
+| Meet, 67 min | 165–181 ms | −26.6 dB | −26.0 dB | −0.4 dB both |
+| Meet, 69 min | ~129 ms | −15.5 dB | −15.6 dB | −0.3 dB both |
+| Meet, 24 min | ~95 ms | −1.7 dB | −1.7 dB | −0.4 dB both |
+
+Tracking fixes the long-delay case and matches fixed on the others. Delays on saved calls
+(`--echo-delays`): Meet 95–180 ms, WhatsApp 130–150 ms, Zoom 120–170 ms, Teams ~310 ms.
+
+Left: step 5, only if transcripts still show echo with tracking on.

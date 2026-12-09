@@ -729,6 +729,8 @@ final class MeetingRecorder: ObservableObject {
     private var audio: [String: CallAudioWriter] = [:]   // each side's audio file (on q)
     private var startDate = Date()
     private var tap: AnyObject?               // only touched on tapQueue
+    private var lastOutput: String?           // the output device the call last played on
+    private var currentApp: String?           // the call's app, for its remembered echo delay
     /// Starting the tap can wait on the macOS permission prompt, so it never runs on the main thread.
     private let tapQueue = DispatchQueue(label: "chinwag.tap.control")
     private var outputWatch: Timer?
@@ -791,7 +793,12 @@ final class MeetingRecorder: ObservableObject {
             accepting = true
         }
         let echoOn = Settings.shared.echoCancel
-        q.sync { echo = echoOn ? LiveEcho(start: now) : nil }
+        currentApp = app
+        var output: String?
+        if #available(macOS 14.4, *) { output = SystemAudioTap.defaultOutputUID() }
+        let track = EchoDelays.track, known = EchoDelays.remembered(output, app: app)
+        q.sync { echo = echoOn ? LiveEcho(start: now, delay: known, track: track, queue: q) : nil }
+        if echoOn && track { debugLog("live echo tracking, starting delay \(known.map { "\($0 / 16) ms" } ?? "unknown")") }
         Mic.shared.meetingSink = { [weak self] chunk in
             self?.q.async {
                 guard let self = self, self.accepting else { return }
@@ -821,6 +828,7 @@ final class MeetingRecorder: ObservableObject {
         guard t.start() else { return false }
         debugLog("meeting tap on output \(t.outputUID)")
         tap = t
+        lastOutput = t.outputUID
         return true
     }
 
@@ -836,6 +844,8 @@ final class MeetingRecorder: ObservableObject {
             guard let t = self.tap as? SystemAudioTap, let uid = SystemAudioTap.defaultOutputUID(), uid != t.outputUID else { return }
             self.stopTap()
             let ok = self.startTap()
+            let known = EchoDelays.remembered(uid, app: self.currentApp)
+            self.q.async { self.echo?.outputChanged(delay: known) }
             DispatchQueue.main.async { self.systemAudioOK = ok }
         }
     }
@@ -893,8 +903,13 @@ final class MeetingRecorder: ObservableObject {
                     self.finishing = false
                     if let id = id {
                         MeetingStore.shared.clearDrafts(id)
+                        let output = self.lastOutput
                         let pack = {
-                            if Settings.shared.callAudioDays == 0 { CallAudio.delete(id) } else { CallAudio.pack(id) }
+                            if Settings.shared.callAudioDays == 0 { CallAudio.delete(id) } else {
+                                // Then, from the packed files, how late the speakers reached the mic.
+                                let m = MeetingStore.shared.meetings.first { $0.id == id }
+                                CallAudio.pack(id) { EchoDelays.measure(id, output: output, app: m?.app, duration: m?.duration ?? 0) }
+                            }
                             CallNaming.apply(id)
                         }
                         let wrapUp = { self.secondOpinion(id, then: pack) }

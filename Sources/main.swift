@@ -134,6 +134,14 @@ final class App: NSObject, NSApplicationDelegate {
             }
             exit(0)
         }
+        // Test hook: `--echo-delays` prints the echo delay of every call with saved audio.
+        if args.contains("--echo-delays") {
+            for m in MeetingStore.shared.meetings where !CallAudio.files(m.id).isEmpty && m.end != nil {
+                let f = EchoDelays.stretches(m.id, duration: m.duration)
+                print("\(m.id.uuidString.prefix(8))  \(m.start.formatted(date: .numeric, time: .shortened))  \(Int(m.duration / 60)) min  \(m.app ?? "-")  \(f.isEmpty ? "no echo found" : f.map { "\($0 / 16)" }.joined(separator: " ") + " ms")")
+            }
+            exit(0)
+        }
         // Test hook: `--line-mix <meeting id> <from s> <to s> <You|Them|mic> <out.wav>` writes what
         // clicking a line's time plays ("mic": the cleaned microphone alone).
         if let i = args.firstIndex(of: "--line-mix"), i + 5 < args.count, let id = UUID(uuidString: args[i + 1]),
@@ -944,6 +952,7 @@ final class App: NSObject, NSApplicationDelegate {
 // `Chinwag --mcp`: answer an AI app over stdin/stdout instead of starting the app. See MCP.swift.
 if CommandLine.arguments.contains("--mcp") { MCPServer.run() }
 if CommandLine.arguments.contains("--eval") { Eval.run(CommandLine.arguments) }
+if let i = CommandLine.arguments.firstIndex(of: "--live-echo-test") { LiveEchoTest.run(Array(CommandLine.arguments.dropFirst(i + 1))) }
 if let i = CommandLine.arguments.firstIndex(of: "--echo-test") { EchoTest.run(Array(CommandLine.arguments.dropFirst(i + 1))) }
 
 let app = NSApplication.shared
