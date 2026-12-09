@@ -88,7 +88,7 @@ ship on its own first, to start collecting delays.
 ## Progress (9 Dec 2026)
 
 Built steps 1–4. Step 1 is always on. Steps 2–3 sit behind the `liveEchoTracking` default, off
-until turned on (`defaults write uk.chinwag.Chinwag liveEchoTracking -bool true`).
+until turned on (`defaults write com.mcval.chinwag liveEchoTracking -bool true`).
 
 Changes from the plan, from testing:
 
