@@ -135,9 +135,9 @@ enum EchoDelays {
         let d = UserDefaults.standard
         return (app.flatMap { d.object(forKey: key(o, $0)) as? Int }) ?? d.object(forKey: key(o)) as? Int
     }
-    /// Live removal follows the measured delay (off until tested on saved calls: see
-    /// docs/plans/live-echo.md). Off: the fixed 50 ms lead, as before.
-    static var track: Bool { UserDefaults.standard.bool(forKey: "liveEchoTracking") }
+    /// Live removal follows the measured delay (tested on saved calls: see docs/plans/live-echo.md).
+    /// `defaults write com.mcval.chinwag liveEchoTracking -bool false` goes back to the fixed 50 ms lead.
+    static var track: Bool { UserDefaults.standard.object(forKey: "liveEchoTracking") as? Bool ?? true }
 
     /// The echo delay in each fifth of a call (a 30-second stretch from its middle), where clear.
     static func stretches(_ id: UUID, duration: Double) -> [Int] {
