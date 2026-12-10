@@ -46,6 +46,20 @@ enum CallNaming {
     static func apply(_ id: UUID) {
         guard let m = MeetingStore.shared.meetings.first(where: { $0.id == id }), m.end != nil else { return }
         let have = rank(source(m))
+        // A title from the calendar follows the calendar: a better event that synced later (or a
+        // stricter match) replaces it, and with no event left the call gets its app's name back.
+        if source(m) == .calendar && CallCalendar.authorized && Settings.shared.nameCallsFromCalendar {
+            let cal = CallCalendar.match(at: m.start, app: m.app)
+            guard cal?.title != m.title else { return }
+            MeetingStore.shared.update(id) { x in
+                x.title = cal?.title ?? defaultTitle(app: x.app)
+                x.titleBy = (cal == nil ? Source.app : Source.calendar).rawValue
+                if let cal, !cal.invited.isEmpty { x.invited = cal.invited; x.guessFromInvite() }
+            }
+            debugLog("call \(id.uuidString.prefix(8)) calendar name \(cal == nil ? "cleared" : "updated")")
+            if cal == nil { apply(id) }
+            return
+        }
         if have < rank(.calendar), let cal = CallCalendar.match(at: m.start, app: m.app) {
             MeetingStore.shared.update(id) { x in
                 x.title = cal.title; x.titleBy = Source.calendar.rawValue
@@ -64,7 +78,7 @@ enum CallNaming {
 
     /// Names every finished call that still needs one (after calendar naming is turned on, and at launch).
     static func applyAll() {
-        for m in MeetingStore.shared.meetings where m.end != nil && needsName(m) { apply(m.id) }
+        for m in MeetingStore.shared.meetings where m.end != nil && (needsName(m) || source(m) == .calendar) { apply(m.id) }
     }
 
     /// Names that might be the other side, for one-click picks: confirmed and guessed speaker

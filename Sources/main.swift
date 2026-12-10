@@ -139,6 +139,11 @@ final class App: NSObject, NSApplicationDelegate {
             let st = EKEventStore.authorizationStatus(for: .event)
             print("access: \(st.rawValue) (3 = full)  naming on: \(Settings.shared.nameCallsFromCalendar)  online account: \(CallCalendar.hasOnlineAccount)")
             for c in CallCalendar.store.calendars(for: .event) { print("\(c.source.title) [\(c.source.sourceType.rawValue)]\t\(c.title)") }
+            // With a date after it (YYYY-MM-DD), also that day's events.
+            if let i = args.firstIndex(of: "--calendars"), i + 1 < args.count, let day = ISO8601DateFormatter().date(from: args[i + 1] + "T00:00:00Z") {
+                let pred = CallCalendar.store.predicateForEvents(withStart: day, end: day.addingTimeInterval(86400), calendars: nil)
+                for e in CallCalendar.store.events(matching: pred) { print("\(e.startDate!) \(e.calendar.title): \(e.title ?? "")") }
+            }
             exit(0)
         }
         // Test hook: `--echo-delays` prints the echo delay of every call with saved audio.
