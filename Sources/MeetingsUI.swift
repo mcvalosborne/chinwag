@@ -616,6 +616,9 @@ struct MeetingsView: View {
                 Spacer()
             } else {
                 let unnamed = store.meetings.filter { $0.end != nil && CallNaming.source($0) == .app }.count
+                if unnamed > 0 && settings.nameCallsFromCalendar && CallCalendar.authorized && !CallCalendar.hasOnlineAccount {
+                    AddCalendarCard(unnamed: unnamed)
+                }
                 if unnamed > 0 && !settings.nameCallsFromCalendar {
                     HStack(spacing: 8) {
                         Image(systemName: "calendar").foregroundStyle(Brand.accent)
@@ -708,7 +711,7 @@ struct MeetingDetail: View {
     var body: some View {
         HStack(spacing: 10) {
             IconButton(icon: "chevron.left", help: "All calls") { ui.meetingID = nil }
-            TextField("Title", text: Binding(get: { m.title }, set: { v in MeetingStore.shared.update(m.id) { $0.title = v; $0.titleBy = CallNaming.Source.you.rawValue } }))
+            TextField("Title", text: Binding(get: { m.title }, set: { v in guard v != m.title else { return }; MeetingStore.shared.update(m.id) { $0.title = v; $0.titleBy = CallNaming.Source.you.rawValue } }))
                 .textFieldStyle(.plain).font(Brand.serif(24))
             Spacer()
             if live { RecordButton() }
@@ -1240,6 +1243,10 @@ struct NameCallBar: View {
                 Button("Use my calendar") { CallNaming.enableCalendar() }.controlSize(.small)
                     .buttonStyle(.borderedProminent).tint(Brand.accent)
                     .help("Name calls after the calendar event at the time, including past calls. Reads your calendars on this Mac.")
+            } else if CallCalendar.authorized && !CallCalendar.hasOnlineAccount {
+                Button("Add Google calendar…") { NSWorkspace.shared.open(CallCalendar.accountsURL) }.controlSize(.small)
+                    .buttonStyle(.borderedProminent).tint(Brand.accent)
+                    .help("Your Mac's Calendar has no Google or Outlook calendar, so there's no event to name this call after. Add your account in Internet Accounts with Calendars switched on.")
             }
             Spacer()
             IconButton(icon: "xmark", help: "Keep this title") { MeetingStore.shared.update(m.id) { $0.titleBy = CallNaming.Source.you.rawValue } }
@@ -1252,3 +1259,22 @@ struct NameCallBar: View {
 
 /// Text being typed in a view (no @State: this builds without Swift macros).
 final class TypedText: ObservableObject { @Published var text = "" }
+
+/// Shown when calendar naming is on but the Mac's Calendar has only local calendars: work
+/// meetings live in Google or Outlook, which reach Chinwag once added in Internet Accounts.
+/// Chinwag names past calls by itself when the calendars change.
+struct AddCalendarCard: View {
+    let unnamed: Int
+    var body: some View {
+        HStack(spacing: 8) {
+            Image(systemName: "calendar.badge.plus").foregroundStyle(Brand.accent)
+            Text("\(unnamed) \(unnamed == 1 ? "call has" : "calls have") only the app's name: your Mac's Calendar has no Google or Outlook calendar to match them with. Add your account in Internet Accounts with Calendars on, and Chinwag names them, past calls included.")
+                .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            Button("Add Google calendar…") { NSWorkspace.shared.open(CallCalendar.accountsURL) }.controlSize(.small)
+                .buttonStyle(.borderedProminent).tint(Brand.accent)
+        }
+        .padding(.horizontal, 12).padding(.vertical, 8)
+        .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(Brand.accent.opacity(0.10)))
+        .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).stroke(Brand.accent.opacity(0.45), lineWidth: 1))
+    }
+}

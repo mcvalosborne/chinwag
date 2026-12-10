@@ -134,6 +134,13 @@ final class App: NSObject, NSApplicationDelegate {
             }
             exit(0)
         }
+        // Diagnostic: `--calendars` prints calendar access and the calendars Chinwag can read.
+        if args.contains("--calendars") {
+            let st = EKEventStore.authorizationStatus(for: .event)
+            print("access: \(st.rawValue) (3 = full)  naming on: \(Settings.shared.nameCallsFromCalendar)  online account: \(CallCalendar.hasOnlineAccount)")
+            for c in CallCalendar.store.calendars(for: .event) { print("\(c.source.title) [\(c.source.sourceType.rawValue)]\t\(c.title)") }
+            exit(0)
+        }
         // Test hook: `--echo-delays` prints the echo delay of every call with saved audio.
         if args.contains("--echo-delays") {
             for m in MeetingStore.shared.meetings where !CallAudio.files(m.id).isEmpty && m.end != nil {
