@@ -682,6 +682,9 @@ struct MeetingDetail: View {
     var live: Bool { rec.meetingID == m.id && (rec.isRecording || rec.finishing) }
     /// Transcribing again or finding speakers: edits would be overwritten when it finishes.
     var busy: Bool { rec.rerunID == m.id || rec.speakersID == m.id }
+    /// Fixing a line's words is safe while speakers are being found (that only sets who said each
+    /// line); only transcribing again replaces the lines.
+    var canEditText: Bool { !live && rec.rerunID != m.id }
     /// The saved audio can be gone through again to tell the people on the other side apart.
     var canFindSpeakers: Bool {
         !live && rec.rerunID == nil && rec.speakersID == nil && rec.splittingID == nil && !rec.isRecording && !rec.finishing && Speakers.available
@@ -785,7 +788,7 @@ struct MeetingDetail: View {
                     let i = spots.firstIndex { $0.id == spot.at }.map { ($0 + 1) % spots.count } ?? 0
                     spot.at = spots[i].id; spot.jump = spots[i].id
                 }.controlSize(.small)
-                if !busy, let l = spots.first(where: { $0.id == spot.at }) {
+                if canEditText, let l = spots.first(where: { $0.id == spot.at }) {
                     Button("Fix this line…") { askEditLine(m, l) }.controlSize(.small).buttonStyle(.borderedProminent).tint(Brand.accent)
                 }
             }
@@ -813,7 +816,7 @@ struct MeetingDetail: View {
         if !live { CallNotesView(m: m) { t in
             if let l = m.lines.min(by: { abs($0.t - t) < abs($1.t - t) }) { spot.at = l.id; spot.jump = l.id }
         } }
-        if busy { Text("Editing is paused until this finishes.").font(.caption2).foregroundStyle(.tertiary) }
+        if busy { Text(rec.rerunID == m.id ? "Editing is paused until this finishes." : "You can fix lines now; changing who said them waits until this finishes.").font(.caption2).foregroundStyle(.tertiary) }
         if rec.rerunID == m.id {
             HStack(spacing: 8) {
                 ProgressView(value: rec.rerunProgress).frame(width: 160)
@@ -870,21 +873,16 @@ struct MeetingDetail: View {
                                     SpeakerMenu(m: m, line: l).frame(width: 86, alignment: .leading).padding(.top, 1)
                                 }
                                 // Grey with a trailing "…" while it is the quick live text.
-                                Group {
-                                    if player.playing == l.id {
-                                        PlayingLineText(base: Doubts.styled(l.text, l.doubts), text: l.text, from: l.t, to: LinePlayer.end(of: l, in: m))
-                                    } else {
-                                        Text(l.draft == true && live ? AttributedString(l.text + " …") : Doubts.styled(l.text, l.doubts))
-                                    }
-                                }.font(.system(size: 13)).textSelection(.enabled)
+                                Text(l.draft == true && live ? AttributedString(l.text + " …") : Doubts.styled(l.text, l.doubts)).font(.system(size: 13)).textSelection(.enabled)
                                     .foregroundStyle(l.draft == true && live ? .secondary : .primary)
                                     .frame(maxWidth: .infinity, alignment: .leading)
-                                    .padding(.horizontal, spot.at == l.id ? 4 : 0)
-                                    .background(RoundedRectangle(cornerRadius: 4).fill(spot.at == l.id ? Color.orange.opacity(0.12) : .clear))
+                                    .padding(.horizontal, spot.at == l.id || player.playing == l.id ? 4 : 0)
+                                    .background(RoundedRectangle(cornerRadius: 4).fill(spot.at == l.id ? Color.orange.opacity(0.12)
+                                        : player.playing == l.id ? Brand.accent.opacity(0.16) : .clear))
                                     .help(Doubts.help(l.doubts) ?? "")
                                     .contextMenu {
                                         if !live && player.canPlay(m.id) { Button(player.playing == l.id ? "Stop" : "Listen") { player.toggle(m, l) } }
-                                        if !live && !busy {
+                                        if canEditText {
                                             Button("Edit text…") { askEditLine(m, l) }
                                             Button("Delete line") { MeetingStore.shared.setText(m.id, line: l.id, "") }
                                         }
@@ -893,7 +891,7 @@ struct MeetingDetail: View {
                                 // has a pencil on every line: faint, and clear on the line under the
                                 // pointer, the one being checked or the one playing. (Hover alone
                                 // isn't enough: selectable text can swallow it.)
-                                if !live && !busy {
+                                if canEditText {
                                     let lit = spot.hover == l.id || spot.at == l.id || player.playing == l.id
                                     Button { askEditLine(m, l) } label: { Image(systemName: "pencil").font(.system(size: 12)) }
                                         .buttonStyle(.plain).foregroundStyle(lit ? AnyShapeStyle(Brand.accent) : AnyShapeStyle(.tertiary))

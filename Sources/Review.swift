@@ -187,13 +187,6 @@ enum Doubts {
     }
 }
 
-/// Where playback is, in seconds from the start of the call. Kept apart from LinePlayer so only
-/// the line being played redraws as it ticks, not the whole transcript.
-final class PlayClock: ObservableObject {
-    static let shared = PlayClock()
-    @Published var now: Double?
-}
-
 /// Plays a call from a clicked line onwards, line after line, until clicked again. The mic has the
 /// echo taken out, and while one side talks the other is turned down, so each line is clear.
 /// Audio is mixed in stretches of `chunk` seconds; the next is made while the current one plays.
@@ -263,7 +256,6 @@ final class LinePlayer: ObservableObject {
         guard let p = player, let m = meeting else { return }
         if p.isPlaying {
             let t = chunkStart + p.currentTime
-            PlayClock.shared.now = t
             // The line being heard: the last one started by now, unless it ended a while ago.
             if let l = m.lines.last(where: { $0.t <= t + 0.1 }), t <= LinePlayer.end(of: l, in: m) + 1.5,
                l.id != playing {
@@ -284,7 +276,6 @@ final class LinePlayer: ObservableObject {
         player?.stop(); player = nil
         session = nil; next = nil; waiting = false; meeting = nil
         playing = nil
-        PlayClock.shared.now = nil
     }
 
     /// When a line's words end: its last piece, or else the next line's start, at most 0.45 s a word.
@@ -360,43 +351,6 @@ final class LinePlayer: ObservableObject {
         lagLock.lock(); lags[id] = .some(l); lagLock.unlock()
         return l
     }
-}
-
-/// Marks the word being heard in a line as it plays. There are no word times saved, so each word
-/// gets a share of the line's time in proportion to its length.
-enum Karaoke {
-    static func styled(_ base: AttributedString, text: String, from t0: Double, to t1: Double, now: Double?) -> AttributedString {
-        guard let now = now, now >= t0 - 0.2, now <= t1 + 0.3, base.characters.count == text.count else { return base }
-        var words: [(Int, Int)] = []          // character offsets of each word
-        var i = 0, startW: Int?
-        for c in text {
-            if c.isWhitespace { if let s = startW { words.append((s, i)); startW = nil } }
-            else if startW == nil { startW = i }
-            i += 1
-        }
-        if let s = startW { words.append((s, i)) }
-        guard !words.isEmpty else { return base }
-        let weights = words.map { Double($0.1 - $0.0) + 1.5 }
-        let total = weights.reduce(0, +)
-        let at = max(0, min(1, (now - t0) / max(0.3, t1 - t0))) * total
-        var acc = 0.0, k = words.count - 1
-        for (j, w) in weights.enumerated() { acc += w; if acc >= at { k = j; break } }
-        var s = base
-        let a = s.characters.index(s.startIndex, offsetBy: words[k].0)
-        let b = s.characters.index(s.startIndex, offsetBy: words[k].1)
-        s[a..<b].backgroundColor = Brand.accent.opacity(0.28)
-        return s
-    }
-}
-
-/// A line's text, with the word being heard marked while it plays.
-struct PlayingLineText: View {
-    let base: AttributedString
-    let text: String
-    let from: Double
-    let to: Double
-    @ObservedObject var clock = PlayClock.shared
-    var body: some View { Text(Karaoke.styled(base, text: text, from: from, to: to, now: clock.now)) }
 }
 
 /// Adds punctuation to run-on lines (long stretches with no full stops, lowercase "i"), copied from
