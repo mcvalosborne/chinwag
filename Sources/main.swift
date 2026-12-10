@@ -420,6 +420,24 @@ final class App: NSObject, NSApplicationDelegate {
                 // chinwag://rename?id=<call id>&title=<title>, from the connector's rename_call.
                 debugLog("call \(id.uuidString.prefix(8)) named by AI app")
                 MeetingStore.shared.update(id) { $0.title = String(title.prefix(120)); $0.titleBy = CallNaming.Source.ai.rawValue }
+            } else if url.scheme == "chinwag", url.host == "invited",
+                      let q = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems,
+                      let id = q.first(where: { $0.name == "id" })?.value.flatMap(UUID.init) {
+                // chinwag://invited?id=<call id>&p=<person>&p=…, from the connector's set_invited:
+                // the invite list read from the user's calendar by their AI app.
+                var seen = Set<String>()
+                let people = q.filter { $0.name == "p" }.compactMap { $0.value?.trimmingCharacters(in: .whitespacesAndNewlines) }
+                    .filter { !$0.isEmpty && seen.insert($0.lowercased()).inserted }.map { CallCalendar.nameFromEmail($0) }
+                debugLog("call \(id.uuidString.prefix(8)) invite list from AI app (\(people.count))")
+                MeetingStore.shared.update(id) { m in m.invited = people.isEmpty ? nil : people; m.guessFromInvite() }
+            } else if url.scheme == "chinwag", url.host == "name-speaker",
+                      let q = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems,
+                      let id = q.first(where: { $0.name == "id" })?.value.flatMap(UUID.init),
+                      let key = q.first(where: { $0.name == "key" })?.value,
+                      let name = q.first(where: { $0.name == "name" })?.value?.trimmingCharacters(in: .whitespacesAndNewlines), !name.isEmpty {
+                // chinwag://name-speaker?id=&key=&name=, from the connector's name_speaker.
+                debugLog("call \(id.uuidString.prefix(8)) speaker named by AI app")
+                MeetingStore.shared.rename(id, key, to: String(name.prefix(80)))
             } else {
                 ChipIn.shared.handle(url)
             }

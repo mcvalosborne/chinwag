@@ -73,9 +73,25 @@ enum MCPServer {
         ["name": "notes_from_call", "title": "Notes from a call",
          "description": "Read a call and save its decisions, commitments, actions and open questions to Chinwag, each with the exact words that back it up.",
          "arguments": [["name": "id", "description": "Call id (leave empty for the latest call)", "required": false]]],
+        ["name": "name_calls_from_calendar", "title": "Name calls from my calendar",
+         "description": "Match recent calls to events in your calendar connector (Google Calendar, Outlook): name each call after its event and tell Chinwag who was invited.",
+         "arguments": [["name": "days", "description": "How many days back (default 14)", "required": false]]],
     ]
 
     static func prompt(_ name: String, _ a: [String: Any]) -> [String: Any]? {
+        if name == "name_calls_from_calendar" {
+            let days = int(a["days"]) ?? 14
+            let text = """
+            Use Chinwag's list_calls to find my calls from the last \(days) days. For each call that has no real title yet, or whose other side has no name, find its event in my calendar using a calendar connector (Google Calendar, Outlook or similar). If I have no calendar connector, tell me and stop.
+            - The event is the one going on when the call started (each call's start time is given with its time zone), or starting within 15 minutes of it. Skip all-day events. If several fit, prefer the one whose video link matches the call's app (Meet, Zoom, Teams).
+            - If the call has no real title, name it with rename_call after the event, under 60 characters. Keep a title I typed.
+            - Pass the other people invited to set_invited: their names (or email addresses), not me, not meeting rooms or resources. Chinwag uses them to name the other side. If the event lists nobody else (a hold I put in my own calendar) but its title names the person, e.g. "HOLD - call with Sam", pass that name.
+            - Leave words like HOLD, TBC or "Call" out of the title.
+            - Don't guess: if no event clearly fits, leave that call alone.
+            When done, show me a short table: call, event found, new title, people invited.
+            """
+            return ["description": "Name calls from my calendar", "messages": [["role": "user", "content": ["type": "text", "text": text]]]]
+        }
         guard name == "notes_from_call" else { return nil }
         let which = (a["id"] as? String).flatMap { $0.isEmpty ? nil : "the call with id \($0)" } ?? "my latest call"
         let text = """
@@ -117,6 +133,17 @@ enum MCPServer {
          "inputSchema": ["type": "object", "required": ["id", "title"], "properties": [
             "id": ["type": "string", "description": "Call id from list_calls."],
             "title": ["type": "string", "description": "The new title."]]]],
+        ["name": "set_invited",
+         "description": "Tell Chinwag who was on a call's calendar invite, when you can read the user's calendar (Google Calendar, Outlook connector) and Chinwag can't. Find the event going on at the call's start time (get_call and list_calls give it with the time zone). Pass the other people invited: names, or email addresses if that's all there is; not the user, not rooms. With one other person, Chinwag names the other side after them, marked as a guess for the user to confirm; with several, they're offered when the user names speakers. Replaces any list given before.",
+         "inputSchema": ["type": "object", "required": ["id", "people"], "properties": [
+            "id": ["type": "string", "description": "Call id from list_calls."],
+            "people": ["type": "array", "items": ["type": "string"], "description": "The other people invited."]]]],
+        ["name": "name_speaker",
+         "description": "Name a speaker everywhere in a call, e.g. \"Them\" → \"Sam Lee\". Only when the user tells you who it is, or the transcript makes it plain (they're greeted by name and the invite agrees). For an invite alone, use set_invited instead: Chinwag then shows the name as a guess. Giving two speakers the same name merges them.",
+         "inputSchema": ["type": "object", "required": ["id", "speaker", "name"], "properties": [
+            "id": ["type": "string", "description": "Call id from list_calls."],
+            "speaker": ["type": "string", "description": "The speaker as get_call shows them: \"Them\", \"Speaker 1\", or their current name."],
+            "name": ["type": "string", "description": "The person's name."]]]],
         ["name": "save_note",
          "description": "Save a decision, commitment, action, open question or fact from a call to Chinwag's notes, on this Mac, tied to the words that back it up. The quote must be the transcript's own words (from get_call); Chinwag checks it and refuses the note if it can't find it. Use replaces to update an older note (e.g. a date moved): the old one is kept, marked as replaced.",
          "inputSchema": ["type": "object", "required": ["kind", "text", "quote"], "properties": [
@@ -157,7 +184,7 @@ enum MCPServer {
             }.prefix(int(a["limit"]) ?? 20)
             if found.isEmpty { return "No calls found." }
             return found.map { m in
-                "- \(m.title)\(CallNaming.source(m) == .app ? " (no real title yet)" : "") · \(date(m.start)) · \(clock(m.duration))\(m.end == nil ? " · RECORDING NOW" : "")\n  id: \(m.id.uuidString)\n  speakers: \(m.speakerKeys.map { label(m, $0) }.joined(separator: ", ")) · \(m.words) words · text up to \(clock(m.lines.map(\.last).max() ?? 0))" + (m.gapSummary.map { "\n  WARNING: \($0); the transcript may be incomplete" } ?? "")
+                "- \(m.title)\(CallNaming.source(m) == .app ? " (no real title yet)" : "") · \(date(m.start)) (\(iso(m.start))) · \(clock(m.duration))\(m.end == nil ? " · RECORDING NOW" : "")\n  id: \(m.id.uuidString)\n  speakers: \(m.speakerKeys.map { label(m, $0) }.joined(separator: ", ")) · \(m.words) words · text up to \(clock(m.lines.map(\.last).max() ?? 0))" + (m.gapSummary.map { "\n  WARNING: \($0); the transcript may be incomplete" } ?? "")
             }.joined(separator: "\n")
         case "get_call":
             let all = meetings()
@@ -166,10 +193,14 @@ enum MCPServer {
             var lines = m.lines
             if let n = number(a["last_minutes"]), let end = lines.map(\.last).max() { lines = lines.filter { $0.last >= end - n * 60 } }
             var out = "# \(m.title)\n\(date(m.start)) · \(clock(m.duration))"
+            out += " · started \(iso(m.start))" + (m.end.map { ", ended \(iso($0))" } ?? "")
             if let app = m.app { out += " · \(app)" }
             out += m.end == nil ? " · still recording, the latest lines may be rough drafts\n" : "\n"
             if let who = m.invited, !who.isEmpty { out += "Invited (from the calendar): \(who.joined(separator: ", "))\n" }
             if CallNaming.source(m) == .app { out += "This call has no real title yet. Once you know who it was with and what it was about, name it with rename_call.\n" }
+            if m.end != nil, CallNaming.source(m) == .app || m.invited == nil {
+                out += "If you can read the user's calendar (a Google Calendar or Outlook connector), find the event at the start time above: name the call with rename_call and pass the other people invited to set_invited.\n"
+            }
             if m.speakerKeys.contains(where: m.guessed) { out += "Names ending in ? are guesses (from the voice, or from a one-to-one invite).\n" }
             if let g = m.gapSummary { out += "Warning: \(g). The transcript may be missing those parts; retranscribe_call can fill them from the saved audio (ask the user first).\n" }
             if let r = m.rerunSummary { out += r + "\n" }
@@ -226,6 +257,27 @@ enum MCPServer {
             let p = Process(); p.executableURL = URL(fileURLWithPath: "/usr/bin/open"); p.arguments = ["-g", url.absoluteString]
             do { try p.run(); p.waitUntilExit() } catch { return "Couldn't reach the Chinwag app: \(error.localizedDescription)" }
             return "Renamed \"\(m.title)\" to \"\(title)\"" + (CallNaming.source(m) == .you ? ". Its old title was one the user typed." : ".")
+        case "set_invited":
+            guard let raw = a["id"] as? String, let m = meetings().first(where: { $0.id.uuidString.caseInsensitiveCompare(raw) == .orderedSame }) else { return "No call with that id. Use list_calls." }
+            let people = ((a["people"] as? [Any]) ?? []).compactMap { ($0 as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
+            var c = URLComponents(); c.scheme = "chinwag"; c.host = "invited"
+            c.queryItems = [URLQueryItem(name: "id", value: m.id.uuidString)] + people.prefix(50).map { URLQueryItem(name: "p", value: $0) }
+            guard let url = c.url, open(url) else { return "Couldn't reach the Chinwag app." }
+            if people.isEmpty { return "Cleared the invite list for \"\(m.title)\"." }
+            return "Saved \(people.count) \(people.count == 1 ? "person" : "people") invited to \"\(m.title)\"." + (people.count == 1 && m.names?["Them"] == nil ? " Chinwag now shows the other side as \(people[0])? for the user to confirm." : "")
+        case "name_speaker":
+            guard let raw = a["id"] as? String, let m = meetings().first(where: { $0.id.uuidString.caseInsensitiveCompare(raw) == .orderedSame }) else { return "No call with that id. Use list_calls." }
+            guard let who = (a["speaker"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines), !who.isEmpty,
+                  let name = (a["name"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines), !name.isEmpty else { return "Give speaker and name." }
+            let bare = who.hasSuffix("?") ? String(who.dropLast()) : who
+            guard let key = m.speakerKeys.first(where: { k in
+                [k, m.name(k), label(m, k)].contains { $0.caseInsensitiveCompare(bare) == .orderedSame || $0.caseInsensitiveCompare(who) == .orderedSame }
+                    || (k.hasPrefix("S") && "speaker \(k.dropFirst())" == bare.lowercased())
+            }) else { return "No speaker \"\(who)\" in that call. Speakers: \(m.speakerKeys.map { label(m, $0) }.joined(separator: ", "))." }
+            var c = URLComponents(); c.scheme = "chinwag"; c.host = "name-speaker"
+            c.queryItems = [URLQueryItem(name: "id", value: m.id.uuidString), URLQueryItem(name: "key", value: key), URLQueryItem(name: "name", value: name)]
+            guard let url = c.url, open(url) else { return "Couldn't reach the Chinwag app." }
+            return "Named \(label(m, key)) as \(name) in \"\(m.title)\"."
         case "save_note":
             let all = meetings()
             guard let m = (a["id"] as? String).flatMap({ id in all.first { $0.id.uuidString.caseInsensitiveCompare(id) == .orderedSame } }) ?? (a["id"] == nil ? all.first : nil)
@@ -306,6 +358,16 @@ enum MCPServer {
 
     static func label(_ m: Meeting, _ key: String) -> String { m.name(key) + (m.guessed(key) ? "?" : "") }
     static func date(_ d: Date) -> String { d.formatted(date: .abbreviated, time: .shortened) }
+    /// Exact time with the Mac's time zone, for finding the call's calendar event.
+    static func iso(_ d: Date) -> String {
+        let f = ISO8601DateFormatter(); f.timeZone = .current; f.formatOptions = [.withInternetDateTime]
+        return f.string(from: d)
+    }
+    /// Hands a chinwag:// request to the app (the connector is a separate process).
+    static func open(_ url: URL) -> Bool {
+        let p = Process(); p.executableURL = URL(fileURLWithPath: "/usr/bin/open"); p.arguments = ["-g", url.absoluteString]
+        do { try p.run(); p.waitUntilExit(); return p.terminationStatus == 0 } catch { return false }
+    }
     static func int(_ v: Any?) -> Int? { (v as? Int) ?? (v as? Double).map { Int($0) } ?? (v as? String).flatMap { Int($0) } }
     static func number(_ v: Any?) -> Double? { (v as? Double) ?? (v as? Int).map(Double.init) ?? (v as? String).flatMap { Double($0) } }
 

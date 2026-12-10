@@ -42,8 +42,13 @@ enum CallCalendar {
     /// A participant's name, or one made from their email address ("tom.small@…" → "Tom Small").
     private static func displayName(_ p: EKParticipant) -> String? {
         if let n = p.name?.trimmingCharacters(in: .whitespacesAndNewlines), !n.isEmpty, !n.contains("@") { return n }
-        let email = p.url.absoluteString.replacingOccurrences(of: "mailto:", with: "")
-        guard let local = email.split(separator: "@").first, !local.isEmpty else { return nil }
+        let n = nameFromEmail(p.url.absoluteString.replacingOccurrences(of: "mailto:", with: ""))
+        return n.isEmpty ? nil : n
+    }
+
+    /// "tom.small@acme.com" → "Tom Small"; anything without an @ is returned as it is.
+    static func nameFromEmail(_ s: String) -> String {
+        guard s.contains("@"), let local = s.split(separator: "@").first, !local.isEmpty else { return s }
         return local.split(whereSeparator: { ".-_+".contains($0) }).map { $0.prefix(1).uppercased() + $0.dropFirst() }.joined(separator: " ")
     }
 
