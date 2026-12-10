@@ -779,7 +779,7 @@ struct MeetingDetail: View {
             let spots = toCheck
             HStack(spacing: 8) {
                 Image(systemName: "ear").foregroundStyle(.orange)
-                Text("\(spots.count) \(spots.count == 1 ? "line has a name or number" : "lines have names or numbers") worth checking, marked in orange. Hover over one to see why, click its time to listen, and fix it with the pencil.")
+                Text("\(spots.count) \(spots.count == 1 ? "line has a name or number" : "lines have names or numbers") worth checking, marked in orange. Hover over one to see why, click its time to listen, and fix it with the pencil at the end of the line.")
                     .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 Button("Next") {
                     let i = spots.firstIndex { $0.id == spot.at }.map { ($0 + 1) % spots.count } ?? 0
@@ -850,7 +850,7 @@ struct MeetingDetail: View {
                             ForEach(marks(before: l)) { f in FlagRow(m: m, mark: f, editable: !live) }
                             HStack(alignment: .top, spacing: 10) {
                                 if !live && player.canPlay(m.id) {
-                                    // Click the time to hear the line (both sides), again to stop.
+                                    // Click the time to play from this line on, again to stop.
                                     Button(action: { player.toggle(m, l) }) {
                                         HStack(spacing: 2) {
                                             if player.playing == l.id { Image(systemName: "stop.fill").font(.system(size: 8)) }
@@ -859,7 +859,7 @@ struct MeetingDetail: View {
                                         .foregroundStyle(player.playing == l.id ? AnyShapeStyle(Brand.accent) : AnyShapeStyle(.tertiary))
                                     }
                                     .buttonStyle(.plain).frame(width: 42, alignment: .leading).padding(.top, 2)
-                                    .help("Listen to this line")
+                                    .help(player.playing == l.id ? "Stop" : "Play from this line")
                                 } else {
                                     Text(clock(l.t)).font(.caption.monospacedDigit()).foregroundStyle(.tertiary).frame(width: 42, alignment: .leading).padding(.top, 2)
                                 }
@@ -870,7 +870,13 @@ struct MeetingDetail: View {
                                     SpeakerMenu(m: m, line: l).frame(width: 86, alignment: .leading).padding(.top, 1)
                                 }
                                 // Grey with a trailing "…" while it is the quick live text.
-                                Text(l.draft == true && live ? AttributedString(l.text + " …") : Doubts.styled(l.text, l.doubts)).font(.system(size: 13)).textSelection(.enabled)
+                                Group {
+                                    if player.playing == l.id {
+                                        PlayingLineText(base: Doubts.styled(l.text, l.doubts), text: l.text, from: l.t, to: LinePlayer.end(of: l, in: m))
+                                    } else {
+                                        Text(l.draft == true && live ? AttributedString(l.text + " …") : Doubts.styled(l.text, l.doubts))
+                                    }
+                                }.font(.system(size: 13)).textSelection(.enabled)
                                     .foregroundStyle(l.draft == true && live ? .secondary : .primary)
                                     .frame(maxWidth: .infinity, alignment: .leading)
                                     .padding(.horizontal, spot.at == l.id ? 4 : 0)
@@ -884,12 +890,15 @@ struct MeetingDetail: View {
                                         }
                                     }
                                 // Right-clicking selectable text shows the system's menu, so editing
-                                // also has a pencil, shown on the line under the pointer.
+                                // has a pencil on every line: faint, and clear on the line under the
+                                // pointer, the one being checked or the one playing. (Hover alone
+                                // isn't enough: selectable text can swallow it.)
                                 if !live && !busy {
+                                    let lit = spot.hover == l.id || spot.at == l.id || player.playing == l.id
                                     Button { askEditLine(m, l) } label: { Image(systemName: "pencil").font(.system(size: 12)) }
-                                        .buttonStyle(.plain).foregroundStyle(spot.at == l.id ? AnyShapeStyle(Brand.accent) : AnyShapeStyle(.secondary))
+                                        .buttonStyle(.plain).foregroundStyle(lit ? AnyShapeStyle(Brand.accent) : AnyShapeStyle(.tertiary))
                                         .help("Fix this line").padding(.top, 2)
-                                        .opacity(spot.hover == l.id || spot.at == l.id ? 1 : 0)
+                                        .opacity(lit ? 1 : 0.55)
                                 }
                             }
                             .contentShape(Rectangle())
@@ -904,6 +913,10 @@ struct MeetingDetail: View {
                 }
                 .onChange(of: m.lines.map(\.text.count).reduce(0, +)) { _ in
                     if live { withAnimation { proxy.scrollTo("tail", anchor: .bottom) } }
+                }
+                .onChange(of: player.advanced) { id in
+                    // Follow playback as it moves on to the next line.
+                    if let id = id { withAnimation { proxy.scrollTo(id, anchor: .center) }; player.advanced = nil }
                 }
                 .onChange(of: spot.jump) { id in
                     if let id = id { withAnimation { proxy.scrollTo(id, anchor: .center) }; spot.jump = nil }

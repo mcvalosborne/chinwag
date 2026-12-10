@@ -187,44 +187,136 @@ enum Doubts {
     }
 }
 
-/// Plays a line's stretch of a saved call. The mic file keeps the microphone as captured, so on
-/// laptop speakers it also holds the other side, a moment late: played with the other side's own
-/// file that sounds like an echo. So the mic is cleaned with the echo canceller first (started a
-/// few seconds early so it has settled by the line), and the side that isn't talking is played
-/// quieter: still there when people talk over each other, but not doubling the speaker.
+/// Where playback is, in seconds from the start of the call. Kept apart from LinePlayer so only
+/// the line being played redraws as it ticks, not the whole transcript.
+final class PlayClock: ObservableObject {
+    static let shared = PlayClock()
+    @Published var now: Double?
+}
+
+/// Plays a call from a clicked line onwards, line after line, until clicked again. The mic has the
+/// echo taken out, and while one side talks the other is turned down, so each line is clear.
+/// Audio is mixed in stretches of `chunk` seconds; the next is made while the current one plays.
 final class LinePlayer: ObservableObject {
     static let shared = LinePlayer()
-    @Published var playing: UUID?   // the line being played
+    @Published var playing: UUID?   // the line being heard now
+    @Published var advanced: UUID?  // set when playback moves on to a line by itself, to scroll to it
     private var player: AVAudioPlayer?
-    private var stopTimer: Timer?
-    private var asked: UUID?        // the latest line asked for, so a slow load can't play a stale one
+    private var timer: Timer?
+    private var session: UUID?      // the latest click, so a slow load can't play a stale stretch
+    private var meeting: Meeting?
+    private var chunkStart = 0.0
+    private var callEnd = 0.0
+    private var next: (from: Double, to: Double, data: [Int16])?
+    private var waiting = false
 
-    static let settle = 4.0         // seconds of audio the echo canceller hears before the line
+    static let settle = 4.0         // seconds of audio the echo canceller hears before the stretch
     static let otherSide: Float = 0.2
+    static let chunk = 40.0
 
     func canPlay(_ id: UUID) -> Bool { CallAudio.files(id).contains { $0.pathExtension == "m4a" } }
 
     func toggle(_ m: Meeting, _ l: MeetingLine) {
         if playing == l.id { stop(); return }
         stop()
-        asked = l.id
-        playing = l.id
-        let id = m.id, line = l.id, talking = l.who
-        let from = max(0, l.t - 0.4), to = l.last + 0.8
+        let s = UUID(); session = s
+        meeting = m; playing = l.id
+        callEnd = (m.lines.map { LinePlayer.end(of: $0, in: m) }.max() ?? l.last) + 1.0
+        let from = max(0, l.t - 0.4)
+        load(from: from, s) { [weak self] from, data in self?.start(from: from, data: data) }
+    }
+
+    private func load(from: Double, _ s: UUID, then: @escaping (Double, [Int16]) -> Void) {
+        guard let m = meeting else { return }
+        let to = min(from + LinePlayer.chunk, callEnd)
+        guard to > from + 0.05 else { return }
         DispatchQueue.global(qos: .userInitiated).async {
-            let mix = LinePlayer.mix(id, from: from, to: to, talking: talking)
+            let data = LinePlayer.mix(m, from: from, to: to)
             DispatchQueue.main.async {
-                guard self.asked == line else { return }
-                guard !mix.isEmpty, let p = try? AVAudioPlayer(data: Mic.wav(mix)) else { self.stop(); return }
-                self.player = p
-                p.prepareToPlay(); p.play()
-                self.stopTimer = Timer.scheduledTimer(withTimeInterval: Double(mix.count) / 16000 + 0.1, repeats: false) { [weak self] _ in self?.stop() }
+                guard self.session == s else { return }
+                then(from, data)
             }
         }
     }
 
-    /// Both sides from `from` to `to`, 16 kHz, the mic with the echo taken out.
+    private func start(from: Double, data: [Int16]) {
+        guard let s = session else { return }
+        guard !data.isEmpty, let p = try? AVAudioPlayer(data: Mic.wav(data)) else { stop(); return }
+        player = p; chunkStart = from; waiting = false
+        p.prepareToPlay(); p.play()
+        if timer == nil {
+            timer = Timer.scheduledTimer(withTimeInterval: 1.0 / 20, repeats: true) { [weak self] _ in self?.tick() }
+        }
+        // Make the next stretch now, so it's ready when this one ends.
+        next = nil
+        let to = from + Double(data.count) / 16000
+        if to < callEnd - 0.05 {
+            load(from: to, s) { [weak self] f, d in
+                guard let self = self else { return }
+                self.next = (f, f + Double(d.count) / 16000, d)
+                if self.waiting { self.start(from: f, data: d) }
+            }
+        }
+    }
+
+    private func tick() {
+        guard let p = player, let m = meeting else { return }
+        if p.isPlaying {
+            let t = chunkStart + p.currentTime
+            PlayClock.shared.now = t
+            // The line being heard: the last one started by now, unless it ended a while ago.
+            if let l = m.lines.last(where: { $0.t <= t + 0.1 }), t <= LinePlayer.end(of: l, in: m) + 1.5,
+               l.id != playing {
+                playing = l.id; advanced = l.id
+            }
+        } else if let n = next {
+            next = nil
+            start(from: n.from, data: n.data)
+        } else if chunkStart + p.duration >= callEnd - 0.1 {
+            stop()
+        } else {
+            waiting = true
+        }
+    }
+
+    func stop() {
+        timer?.invalidate(); timer = nil
+        player?.stop(); player = nil
+        session = nil; next = nil; waiting = false; meeting = nil
+        playing = nil
+        PlayClock.shared.now = nil
+    }
+
+    /// When a line's words end: its last piece, or else the next line's start, at most 0.45 s a word.
+    static func end(of l: MeetingLine, in m: Meeting) -> Double {
+        if let e = l.e, e > l.t { return e }
+        let words = Double(max(1, l.text.split(separator: " ").count))
+        let guess = l.t + words * 0.45
+        let nextT = m.lines.first { $0.t > l.t }?.t ?? guess
+        return max(l.t + 0.5, min(guess, nextT))
+    }
+
+    /// The call from `from` to `to`: both sides, the mic cleaned, the side not talking turned down.
+    static func mix(_ m: Meeting, from: Double, to: Double) -> [Int16] {
+        let spans = m.lines.filter { $0.t < to && end(of: $0, in: m) > from }.map { ($0.t, end(of: $0, in: m), $0.who) }
+        return mix(m.id, from: from, to: to) { t in
+            let here = spans.filter { $0.0 - 0.3 <= t && t <= $0.1 + 0.3 }
+            let you = here.contains { $0.2 == "You" }, them = here.contains { $0.2 != "You" }
+            if you && !them { return (1, otherSide) }
+            if them && !you { return (otherSide, 1) }
+            return (1, 1)
+        }
+    }
+
+    /// One line's span with one side talking (`--line-mix`); "mic" gives the cleaned mic alone.
     static func mix(_ id: UUID, from: Double, to: Double, talking: String) -> [Int16] {
+        let g: (Float, Float) = talking == "Them" ? (otherSide, 1) : talking == "mic" ? (1, 0) : (1, otherSide)
+        return mix(id, from: from, to: to) { _ in g }
+    }
+
+    /// Both sides from `from` to `to`, 16 kHz, the mic with the echo taken out. `gains(t)` gives
+    /// the (you, them) volume at t, eased across each 20 ms so a change doesn't click.
+    static func mix(_ id: UUID, from: Double, to: Double, gains: (Double) -> (Float, Float)) -> [Int16] {
         let w0 = max(0, from - settle)
         let lead = Double(EchoCanceller.lead) / 16000
         let far = CallAudio.load(id, "Them", ranges: [(w0, to + lead)], limit: .infinity) ?? []
@@ -233,14 +325,23 @@ final class LinePlayer: ObservableObject {
         let skip = Int((from - w0) * 16000), n = Int((to - from) * 16000)
         func cut(_ s: [Int16]) -> ArraySlice<Int16> { s.count > skip ? s[skip..<min(s.count, skip + n)] : [] }
         let you = cut(mic), them = cut(far.count > skip + n ? Array(far[0..<(skip + n)]) : far)
-        let gYou: Float = talking == "Them" ? otherSide : 1, gThem: Float = talking == "mic" ? 0 : talking == "You" ? otherSide : 1
         let count = max(you.count, them.count)
         var out = [Int16](repeating: 0, count: count)
-        for i in 0..<count {
-            var v: Float = 0
-            if i < you.count { v += Float(you[you.startIndex + i]) * gYou }
-            if i < them.count { v += Float(them[them.startIndex + i]) * gThem }
-            out[i] = Int16(max(-32768, min(32767, v)))
+        let block = 320
+        var prev = gains(from)
+        var b = 0
+        while b < count {
+            let g = gains(from + Double(b) / 16000)
+            let e = min(count, b + block)
+            for i in b..<e {
+                let k = Float(i - b) / Float(e - b)
+                let gy = prev.0 + (g.0 - prev.0) * k, gt = prev.1 + (g.1 - prev.1) * k
+                var v: Float = 0
+                if i < you.count { v += Float(you[you.startIndex + i]) * gy }
+                if i < them.count { v += Float(them[them.startIndex + i]) * gt }
+                out[i] = Int16(max(-32768, min(32767, v)))
+            }
+            prev = g; b = e
         }
         return out
     }
@@ -259,13 +360,43 @@ final class LinePlayer: ObservableObject {
         lagLock.lock(); lags[id] = .some(l); lagLock.unlock()
         return l
     }
+}
 
-    func stop() {
-        stopTimer?.invalidate(); stopTimer = nil
-        player?.stop(); player = nil
-        asked = nil
-        playing = nil
+/// Marks the word being heard in a line as it plays. There are no word times saved, so each word
+/// gets a share of the line's time in proportion to its length.
+enum Karaoke {
+    static func styled(_ base: AttributedString, text: String, from t0: Double, to t1: Double, now: Double?) -> AttributedString {
+        guard let now = now, now >= t0 - 0.2, now <= t1 + 0.3, base.characters.count == text.count else { return base }
+        var words: [(Int, Int)] = []          // character offsets of each word
+        var i = 0, startW: Int?
+        for c in text {
+            if c.isWhitespace { if let s = startW { words.append((s, i)); startW = nil } }
+            else if startW == nil { startW = i }
+            i += 1
+        }
+        if let s = startW { words.append((s, i)) }
+        guard !words.isEmpty else { return base }
+        let weights = words.map { Double($0.1 - $0.0) + 1.5 }
+        let total = weights.reduce(0, +)
+        let at = max(0, min(1, (now - t0) / max(0.3, t1 - t0))) * total
+        var acc = 0.0, k = words.count - 1
+        for (j, w) in weights.enumerated() { acc += w; if acc >= at { k = j; break } }
+        var s = base
+        let a = s.characters.index(s.startIndex, offsetBy: words[k].0)
+        let b = s.characters.index(s.startIndex, offsetBy: words[k].1)
+        s[a..<b].backgroundColor = Brand.accent.opacity(0.28)
+        return s
     }
+}
+
+/// A line's text, with the word being heard marked while it plays.
+struct PlayingLineText: View {
+    let base: AttributedString
+    let text: String
+    let from: Double
+    let to: Double
+    @ObservedObject var clock = PlayClock.shared
+    var body: some View { Text(Karaoke.styled(base, text: text, from: from, to: to, now: clock.now)) }
 }
 
 /// Adds punctuation to run-on lines (long stretches with no full stops, lowercase "i"), copied from
