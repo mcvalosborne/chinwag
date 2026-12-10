@@ -770,7 +770,9 @@ struct MeetingDetail: View {
         if rec.speakersID == m.id {
             HStack(spacing: 8) {
                 ProgressView().controlSize(.small)
-                Text("Finding who's speaking on the other side…").font(.caption).foregroundStyle(.secondary)
+                // About 4 minutes for an hour's call, so say so: a bare spinner looked stuck.
+                let mins = max(1, Int((m.lines.last?.last ?? 0) / 60 / 15))
+                Text("Finding who's speaking on the other side… this takes about \(mins) minute\(mins == 1 ? "" : "s") for this call.").font(.caption).foregroundStyle(.secondary)
             }
         }
         if rec.checkingID == m.id {
@@ -805,12 +807,20 @@ struct MeetingDetail: View {
                 if canFindSpeakers {
                     // Named, next to the speakers, so it's found where it's needed: one "Them" for
                     // a group call means the voices haven't been told apart yet.
-                    Button { askFindSpeakers() } label: { Label("Find speakers", systemImage: "person.2") }
+                    // Highlighted only until a search has run: after one, a single "Them" is
+                    // the answer, not a step left to do.
+                    Button { askFindSpeakers() } label: { Label(m.voices == nil ? "Find speakers" : "Find speakers again", systemImage: "person.2") }
                         .buttonStyle(.bordered).controlSize(.small)
-                        .tint(m.speakerKeys.filter { $0 != "You" }.count <= 1 ? Brand.accent : nil)
+                        .tint(m.voices == nil && m.speakerKeys.filter { $0 != "You" }.count <= 1 ? Brand.accent : nil)
                         .help("Go through the saved audio again to tell the people on the other side apart")
                 }
                 Spacer(minLength: 0)
+            }
+            if let v = m.voices, rec.speakersID != m.id {
+                Text(v <= 1
+                     ? "Chinwag heard one voice on the other side, so their lines stay together. Click their name above to rename them. If more people spoke, use Find speakers again and pick how many."
+                     : "Chinwag heard \(v) voices on the other side. Click a name above to rename it. Give two the same name if they are one person.")
+                    .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
         }
         if !live { CallNotesView(m: m) { t in

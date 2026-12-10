@@ -29,6 +29,7 @@ struct Meeting: Codable, Identifiable, Hashable {
     var file: String     // name of the Markdown copy
     var names: [String: String]?   // speaker key ("S1", "You", "Them") → the name the user gave it
     var guesses: [String: String]? // speaker key → a name Chinwag guessed from the voice, not yet confirmed
+    var voices: Int?     // how many voices the last speaker search found on the other side
     var rerun: Rerun?               // the latest "transcribe again", and what came of it
     var invited: [String]?          // other people on the calendar invite (not you), when known
     var checked: Date?              // when a second speech engine went over the call (see SecondOpinion)
@@ -1175,6 +1176,7 @@ final class MeetingRecorder: ObservableObject {
         guard speakersID == nil, splittingID == nil, Speakers.available, let m = MeetingStore.shared.meetings.first(where: { $0.id == id }),
               m.lines.contains(where: { $0.who == "Them" }) else { then?(); return }
         speakersID = id
+        let started = Date()
         let recognise = Settings.shared.recogniseVoices
         DispatchQueue.global(qos: .utility).async {
             // Pass 1, quick: who spoke when, a label for every line, guesses from known voices.
@@ -1245,8 +1247,9 @@ final class MeetingRecorder: ObservableObject {
                     m.guesses = guesses.isEmpty ? nil : guesses
                     for i in m.lines.indices { if let k = assign[m.lines[i].id] { m.lines[i].speaker = k.isEmpty ? nil : k } }
                     m.guessFromInvite()   // a known voice wins; otherwise a one-to-one invite names "Them"
+                    m.voices = turns == nil ? nil : found
                 }
-                debugLog("speakers \(id.uuidString.prefix(8)) found=\(found) labelled=\(assign.count) mixed=\(mixed.count) guessed=\(guesses.count)")
+                debugLog("speakers \(id.uuidString.prefix(8)) took \(Int(Date().timeIntervalSince(started)))s found=\(found) labelled=\(assign.count) mixed=\(mixed.count) guessed=\(guesses.count)")
                 self.speakersID = nil
                 // Pass 2, slower, editing allowed: split the clearest mixed lines, at most 60.
                 guard let samples = samples, let turns = turns, !mixed.isEmpty else { then?(); return }
