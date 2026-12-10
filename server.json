@@ -3,7 +3,7 @@
   "name": "io.github.mcvalosborne/chinwag",
   "title": "Chinwag",
   "description": "Read your Chinwag call transcripts and dictations on your Mac, and save notes from calls.",
-  "version": "0.10.1",
+  "version": "0.10.2",
   "websiteUrl": "https://chinwag.uk",
   "repository": {
     "url": "https://github.com/mcvalosborne/chinwag",
@@ -12,8 +12,8 @@
   "packages": [
     {
       "registryType": "mcpb",
-      "identifier": "https://github.com/mcvalosborne/chinwag/releases/download/v0.10.1/Chinwag.mcpb",
-      "fileSha256": "0d046292579309bb04b8f3fe207c8e235294386e8d0941af65d15277ea33b96c",
+      "identifier": "https://github.com/mcvalosborne/chinwag/releases/download/v0.10.2/Chinwag.mcpb",
+      "fileSha256": "2dc61075e664d973841e846c37a4d2c6be33e60759203f6f3c62942e20678d8a",
       "transport": {
         "type": "stdio"
       }
