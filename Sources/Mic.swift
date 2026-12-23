@@ -31,6 +31,13 @@ final class Mic {
     private var meetingActive = false
     private var retries = 0
     private var retryPending = false
+    // Watching for a mic that has gone quiet or moved (see watch and devicesChanged). All on `q`.
+    private var using: AudioDeviceID = 0      // the mic the engine was last started on
+    private var lastAudio = 0.0               // when audio last arrived, or the engine was last rebuilt
+    private var rebuilds = 0                  // rebuilds in a row that brought no audio
+    private var letEngineChoose = false       // the other way of reaching the default mic, tried on alternate rebuilds
+    private var checkPending = false
+    private var watchdog: DispatchSourceTimer?
 
     private init() {
         // object is nil, not the engine: the engine is replaced after a failed start (see ensureRunning).
@@ -43,6 +50,57 @@ final class Mic {
                 self.restart()
             }
         }
+        // macOS can move a running engine to a newly connected headset without stopping it or posting
+        // the notification above. The tap then stays set up for the old mic and hears nothing. So
+        // watch the devices directly, and check that audio really is arriving.
+        for sel in [kAudioHardwarePropertyDefaultInputDevice, kAudioHardwarePropertyDevices] {
+            var a = AudioObjectPropertyAddress(mSelector: sel, mScope: kAudioObjectPropertyScopeGlobal, mElement: kAudioObjectPropertyElementMain)
+            AudioObjectAddPropertyListenerBlock(AudioObjectID(kAudioObjectSystemObject), &a, q) { [weak self] _, _ in self?.devicesChanged() }
+        }
+        let t = DispatchSource.makeTimerSource(queue: q)
+        t.schedule(deadline: .now() + 1, repeating: 1, leeway: .milliseconds(200))
+        t.setEventHandler { [weak self] in self?.watch() }
+        t.resume()
+        watchdog = t
+    }
+
+    private var wanted: Bool { Settings.shared.micMode == "always" || capturing || meetingActive }
+
+    /// A device came, went or became the default. Several of these arrive together, so wait for them
+    /// to settle, then rebuild if the mic to use is no longer the one in use. On `q`.
+    private func devicesChanged() {
+        guard !checkPending else { return }
+        checkPending = true
+        q.asyncAfter(deadline: .now() + 0.5) {
+            self.checkPending = false
+            guard self.using != 0, let want = Mic.wantedDevice(), want != self.using else { return }
+            self.rebuilds = 0
+            self.letEngineChoose = false
+            self.rebuild("mic changed")
+        }
+    }
+
+    /// Once a second: if the mic is needed but no audio has come for a while, start again with a new
+    /// engine. Waits 3 s, then longer each time up to a minute, so a dead mic isn't retried nonstop. On `q`.
+    private func watch() {
+        let now = ProcessInfo.processInfo.systemUptime
+        guard wanted, using != 0 else { lastAudio = now; return }
+        guard now - lastAudio > min(60, 3 * pow(2, Double(rebuilds))) else { return }
+        rebuilds = min(rebuilds + 1, 10)
+        letEngineChoose.toggle()
+        rebuild("no audio")
+    }
+
+    /// Replaces the engine: one that has been moved between devices keeps the old device's format. On `q`.
+    private func rebuild(_ why: String) {
+        if let e = ChinwagTry({ self.engine.inputNode.removeTap(onBus: 0); self.engine.stop() }) {
+            NSLog("Chinwag: mic stop raised \(e.name.rawValue): \(e.reason ?? "")")
+        }
+        engine = AVAudioEngine()
+        lastAudio = ProcessInfo.processInfo.systemUptime
+        startIfWanted()
+        let f = engine.isRunning ? engine.inputNode.outputFormat(forBus: 0) : nil
+        debugLog("mic rebuilt (\(why)) try=\(rebuilds) device=\(using) rate=\(Int(f?.sampleRate ?? 0)) ch=\(f?.channelCount ?? 0) own=\(letEngineChoose) running=\(engine.isRunning)")
     }
 
     /// Keeps the mic running for the length of a call recording.
@@ -66,7 +124,9 @@ final class Mic {
     func deviceChanged() {
         q.async {
             self.preroll = []
-            self.restart()
+            self.rebuilds = 0
+            self.letEngineChoose = false
+            self.rebuild("mic picked")
         }
     }
 
@@ -83,7 +143,7 @@ final class Mic {
     /// only just connected (Bluetooth headsets especially) can refuse for a moment, so a failed
     /// start is tried again each second, five times. On `q`.
     private func startIfWanted() {
-        guard Settings.shared.micMode == "always" || capturing || meetingActive else { retries = 0; return }
+        guard wanted else { retries = 0; return }
         do { try ensureRunning(); retries = 0 } catch {
             NSLog("Chinwag: mic start failed: \(error.localizedDescription)")
             guard retries < 5 else { retries = 0; return }
@@ -100,9 +160,11 @@ final class Mic {
     /// Points the engine at the mic picked in Settings, or the system default if none is picked
     /// or the picked one is unplugged.
     private func selectDevice() {
-        let uid = Settings.shared.micDevice
-        let picked: AudioDeviceID? = uid.isEmpty ? nil : Mic.inputDevices().first { $0.uid == uid }?.id
-        guard let want = picked ?? Mic.defaultInput(), let au = engine.inputNode.audioUnit else { return }
+        guard let want = Mic.wantedDevice() else { return }
+        using = want
+        // A new engine opens the default mic by itself.
+        if letEngineChoose && want == Mic.defaultInput() { return }
+        guard let au = engine.inputNode.audioUnit else { return }
         var cur: AudioDeviceID = 0
         var sz = UInt32(MemoryLayout<AudioDeviceID>.size)
         AudioUnitGetProperty(au, kAudioOutputUnitProperty_CurrentDevice, kAudioUnitScope_Global, 0, &cur, &sz)
@@ -110,6 +172,12 @@ final class Mic {
         var d = want
         let err = AudioUnitSetProperty(au, kAudioOutputUnitProperty_CurrentDevice, kAudioUnitScope_Global, 0, &d, sz)
         NSLog("Chinwag: mic device set to \(want) (status \(err))")
+    }
+
+    /// The mic picked in Settings if it is connected, or the system default.
+    private static func wantedDevice() -> AudioDeviceID? {
+        let uid = Settings.shared.micDevice
+        return (uid.isEmpty ? nil : inputDevices().first { $0.uid == uid }?.id) ?? defaultInput()
     }
 
     /// Every connected device that has an input channel.
@@ -201,6 +269,8 @@ final class Mic {
         let chunk = Array(UnsafeBufferPointer(start: p, count: n))
         meetingSink?(chunk)
         q.async {
+            self.lastAudio = ProcessInfo.processInfo.systemUptime
+            if self.rebuilds > 0 { self.rebuilds = 0; debugLog("mic audio back") }
             if self.capturing && !self.testFeed {
                 self.samples.append(contentsOf: chunk)
                 var sum: Float = 0
