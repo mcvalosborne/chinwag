@@ -10,7 +10,7 @@ struct MicDevice: Hashable { let id: AudioDeviceID; let uid: String; let name: S
 /// word isn't clipped); nothing is saved or sent anywhere until you press the hotkey.
 final class Mic {
     static let shared = Mic()
-    private let engine = AVAudioEngine()
+    private var engine = AVAudioEngine()
     private var converter: AVAudioConverter?
     private let outFormat = AVAudioFormat(commonFormat: .pcmFormatInt16, sampleRate: 16000, channels: 1, interleaved: true)!
     private let q = DispatchQueue(label: "chinwag.mic")
@@ -29,16 +29,18 @@ final class Mic {
     private var _sink: (([Int16]) -> Void)?
     private let sinkLock = NSLock()
     private var meetingActive = false
+    private var retries = 0
+    private var retryPending = false
 
     private init() {
-        NotificationCenter.default.addObserver(forName: .AVAudioEngineConfigurationChange, object: engine, queue: nil) { [weak self] _ in
+        // object is nil, not the engine: the engine is replaced after a failed start (see ensureRunning).
+        NotificationCenter.default.addObserver(forName: .AVAudioEngineConfigurationChange, object: nil, queue: nil) { [weak self] note in
             // Input device changed (e.g. headphones plugged in): rebuild on the new device.
             guard let self = self else { return }
+            let from = note.object as AnyObject?
             self.q.async {
-                self.engine.inputNode.removeTap(onBus: 0)
-                self.engine.stop()
-                self.converter = nil
-                if Settings.shared.micMode == "always" || self.capturing || self.meetingActive { try? self.ensureRunning() }
+                guard from === self.engine else { return }
+                self.restart()
             }
         }
     }
@@ -47,7 +49,7 @@ final class Mic {
     func setMeeting(_ on: Bool) {
         q.async {
             self.meetingActive = on
-            if on { do { try self.ensureRunning() } catch { NSLog("Chinwag: mic start failed: \(error)") } }
+            if on { self.startIfWanted() }
         }
         if !on { scheduleIdle() }
     }
@@ -55,7 +57,7 @@ final class Mic {
     /// Call on launch and whenever the setting changes.
     func applyMode() {
         q.async {
-            if Settings.shared.micMode == "always" { try? self.ensureRunning() }
+            if Settings.shared.micMode == "always" { self.startIfWanted() }
             else if !self.capturing && !self.meetingActive && Settings.shared.micMode == "off" { self.engine.stop() }
         }
     }
@@ -63,11 +65,35 @@ final class Mic {
     /// Call when the chosen microphone changes: rebuild the engine on the new device.
     func deviceChanged() {
         q.async {
-            self.engine.inputNode.removeTap(onBus: 0)
-            self.engine.stop()
-            self.converter = nil
             self.preroll = []
-            if Settings.shared.micMode == "always" || self.capturing || self.meetingActive { try? self.ensureRunning() }
+            self.restart()
+        }
+    }
+
+    /// Stops the engine and, if the mic is needed, starts it again on the current device. On `q`.
+    private func restart() {
+        if let e = ChinwagTry({ self.engine.inputNode.removeTap(onBus: 0); self.engine.stop() }) {
+            NSLog("Chinwag: mic stop raised \(e.name.rawValue): \(e.reason ?? "")")
+            engine = AVAudioEngine()
+        }
+        startIfWanted()
+    }
+
+    /// Starts the mic if a dictation, a call or the "always" setting needs it. A device that has
+    /// only just connected (Bluetooth headsets especially) can refuse for a moment, so a failed
+    /// start is tried again each second, five times. On `q`.
+    private func startIfWanted() {
+        guard Settings.shared.micMode == "always" || capturing || meetingActive else { retries = 0; return }
+        do { try ensureRunning(); retries = 0 } catch {
+            NSLog("Chinwag: mic start failed: \(error.localizedDescription)")
+            guard retries < 5 else { retries = 0; return }
+            guard !retryPending else { return }
+            retries += 1
+            retryPending = true
+            q.asyncAfter(deadline: .now() + 1) {
+                self.retryPending = false
+                self.startIfWanted()
+            }
         }
     }
 
@@ -130,18 +156,35 @@ final class Mic {
 
     private func ensureRunning() throws {
         if engine.isRunning { return }
-        selectDevice()
-        let input = engine.inputNode
-        let inFormat = input.outputFormat(forBus: 0)
-        guard inFormat.sampleRate > 0 else { throw NSError(domain: "Chinwag", code: 1, userInfo: [NSLocalizedDescriptionKey: "No microphone"]) }
-        converter = AVAudioConverter(from: inFormat, to: outFormat)
-        input.removeTap(onBus: 0)
-        input.installTap(onBus: 0, bufferSize: 1024, format: inFormat) { [weak self] buf, _ in self?.process(buf) }
-        engine.prepare()
-        try engine.start()
+        var failure: Error?
+        // AVAudioEngine reports some problems by raising an NSException, not by throwing. The usual
+        // one: a device change leaves the engine holding the old device's format, and installTap
+        // refuses it. Uncaught, that ends the app, so it is caught here and turned into an error.
+        let raised = ChinwagTry {
+            self.selectDevice()
+            let input = self.engine.inputNode
+            let hw = input.inputFormat(forBus: 0), bus = input.outputFormat(forBus: 0)
+            guard hw.sampleRate > 0, hw.channelCount > 0, bus.sampleRate > 0, bus.channelCount > 0 else {
+                failure = NSError(domain: "Chinwag", code: 1, userInfo: [NSLocalizedDescriptionKey: "No microphone"])
+                return
+            }
+            input.removeTap(onBus: 0)
+            // format nil: the tap takes whatever format the device has now. process() converts it.
+            input.installTap(onBus: 0, bufferSize: 1024, format: nil) { [weak self] buf, _ in self?.process(buf) }
+            self.engine.prepare()
+            do { try self.engine.start() } catch { failure = error }
+        }
+        if let raised = raised {
+            // The engine is in an unknown state: start the next attempt with a new one.
+            engine = AVAudioEngine()
+            throw NSError(domain: "Chinwag", code: 2, userInfo: [NSLocalizedDescriptionKey: "\(raised.name.rawValue): \(raised.reason ?? "no reason given")"])
+        }
+        if let failure = failure { throw failure }
     }
 
     private func process(_ buf: AVAudioPCMBuffer) {
+        // Built here from the audio that actually arrives, so it always matches the current device.
+        if converter?.inputFormat != buf.format { converter = AVAudioConverter(from: buf.format, to: outFormat) }
         guard let conv = converter else { return }
         let cap = AVAudioFrameCount(Double(buf.frameLength) * 16000 / buf.format.sampleRate + 64)
         guard let out = AVAudioPCMBuffer(pcmFormat: outFormat, frameCapacity: cap) else { return }
@@ -179,7 +222,7 @@ final class Mic {
             self.samples = self.engine.isRunning ? self.preroll : []
             self.preroll = []
             self.capturing = true
-            do { try self.ensureRunning() } catch { NSLog("Chinwag: mic start failed: \(error)") }
+            self.startIfWanted()
         }
     }
 
