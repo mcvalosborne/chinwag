@@ -10,7 +10,9 @@ for c in Vendor/speexdsp/src/*.c; do
   clang -c -O2 -arch "$(uname -m)" -mmacosx-version-min=14.0 -DFLOATING_POINT -DUSE_KISS_FFT -DEXPORT= \
     -IVendor/speexdsp/include -IVendor/speexdsp/include/speex -IVendor/speexdsp/src "$c" -o "build/speex/$(basename "$c" .c).o"
 done
-swiftc -O Sources/*.swift build/speex/*.o -import-objc-header Vendor/speexdsp/bridge.h -Xcc -IVendor/speexdsp/include \
+# Sources/Try.m catches Objective-C exceptions, which Swift cannot do itself.
+clang -c -O2 -fobjc-arc -arch "$(uname -m)" -mmacosx-version-min=14.0 Sources/Try.m -o build/Try.o
+swiftc -O Sources/*.swift build/speex/*.o build/Try.o -import-objc-header Vendor/speexdsp/bridge.h -Xcc -IVendor/speexdsp/include \
   -o $APP/Contents/MacOS/Chinwag \
   -target "$(uname -m)-apple-macos14" \
   -framework AppKit -framework AVFoundation -framework EventKit -framework Carbon -framework SwiftUI
